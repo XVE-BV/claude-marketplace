@@ -10,10 +10,17 @@ claude plugin install provided-by-team@xve-claude-marketplace
 
 ```
 provided-by-team/
+├── agents/
+│   └── xve-reviewer.md        read-only agent that xve-review runs in
 ├── shared/                    rules every skill in this plugin can read
 │   ├── rubrics.md             team rubric: Jira site, what makes a ticket complete
-│   └── code.md                team code rules, used by strict reviews
+│   ├── code.md                team code rules, used by strict reviews and xve-build
+│   ├── constants.md           Jira site, changelog projects
+│   ├── client-template.md     template for a repo's .claude/client.md
+│   └── hooklib.py             helpers for the xve-* guard hooks
 └── skills/
+    ├── xve-analyse/  xve-ticket/  xve-build/  xve-pr/
+    ├── xve-review/  xve-sentry/  xve-time/
     ├── daily-standup-skill/
     │   └── SKILL.md
     └── robbe-review-skill/
@@ -46,6 +53,10 @@ Run `/provided-by-team:daily-standup-skill`, or ask Claude for your standup. It 
 
 Needs the Claude in Chrome extension, with Chrome signed in to Kimai. Kimai's calendar doesn't show an entry's activity, so a review only gets `Review` when its description says so.
 
-## Rubrics status
+## xve-* skills
 
-`shared/rubrics.md` and `shared/code.md` are stand-ins. Robbe's originals were not part of the handover, so they were written from what the skill asks of them: the Jira site, the "The request" check of the ticket itself, and the code rules for strict mode. Robbe will provide the real files. To swap them in, replace both files and bump the patch version in `.claude-plugin/plugin.json` and in this plugin's entry in the marketplace's `.claude-plugin/marketplace.json`.
+Run them as `/provided-by-team:xve-<name>`. The line is `xve-sentry` or a customer problem, then `xve-analyse`, `xve-ticket`, `xve-build`, `xve-pr`, `xve-review`; `xve-time` writes the time registration line. The rules they share live in `shared/rubrics.md`. Installed these before as personal skills in `~/.claude/skills/xve-*`? Remove those, so each skill exists once.
+
+## Updating the skills
+
+Edit the files here, bump the version in `.claude-plugin/plugin.json` and in this plugin's entry in the marketplace's `.claude-plugin/marketplace.json`, merge to main. With marketplace auto-update on, everyone gets it at the next Claude Code start.
