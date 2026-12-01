@@ -120,6 +120,23 @@
                 "jira",
                 "sentry"
             ]
+        },
+        {
+            "name": "annotate",
+            "source": {
+                "source": "github",
+                "repo": "XVE-BV/rust-binary-annotate-visual-feedback-mcp",
+                "ref": "dist"
+            },
+            "description": "Visual feedback on any web page: a browser window where you draw a box or click an element and type what to change; Claude picks it up over MCP, makes the change, and the page reloads live. Conversation per pin, Looks good or Undo, several agents at once.",
+            "author": {
+                "name": "XVE"
+            },
+            "tags": [
+                "annotate",
+                "visual-feedback",
+                "mcp"
+            ]
         }
     ]
 }
