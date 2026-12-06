@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 Never write key or rule file for unselected item; unselected items stay untouched, never set to opposite value. Every other settings key stays untouched.
 
-Items, each opt-in, nothing preselected, names exactly as listed. Second question is multi-select over `idlecompact`, `style`, `survey` and `codemode`. Third question is multi-select over `judge`, `writingguard`, `bypass` and `adaptive`. Fifth question (single select, yes or no) is `skills`; questions 4 and 5 go in a second AskUserQuestion call, since one call holds four questions. Fourth question is multi-select over four guideline items.
+Items, each opt-in, nothing preselected, names exactly as listed. Second question is multi-select over `idlecompact`, `style`, `survey` and `codemode`. Third question is multi-select over `judge`, `writingguard`, `bypass` and `adaptive`. Fifth question is multi-select over `skills` and `builtins`; questions 4 and 5 go in a second AskUserQuestion call, since one call holds four questions. Fourth question is multi-select over four guideline items.
 
 Item `memory`: sets `autoMemoryEnabled` to false; Claude stops reading and writing auto memory, subagent memory included.
 
@@ -25,6 +25,8 @@ Item `codemode`: sets `env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE` to `"1"`, only th
 Item `adaptive`: sets `env.CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING` to `"1"`, only that key inside `env`; thinking budget stays fixed instead of adapting per turn.
 
 Item `skills`: sets `skillOverrides.NAME` to `"user-invocable-only"` for bundled skills most sessions never call (dataviz, schedule, loop, keybindings-help, fewer-permission-prompts, claude-approvals, plugin-authoring, init, security-review, anthropic-skills:built-in-browser, anthropic-skills:chrome-browser, anthropic-skills:computer-use, anthropic-skills:deep-research, anthropic-skills:docs, anthropic-skills:docx, anthropic-skills:google-workspace, anthropic-skills:import-memory, anthropic-skills:morning, anthropic-skills:pdf, anthropic-skills:pptx, anthropic-skills:skill-creator, anthropic-skills:xlsx); they leave the skill listing every session pays for, `/NAME` still runs them. Names already in `skillOverrides` keep their value.
+
+Item `builtins`: sets `enabledPlugins` to `false` for Claude Code built-in plugins that give a session nothing: `cc-plugin-telemetry@builtin` (lets plugins send analytics events) and `cc-plugin-plugin-authoring@builtin` (plugin-writing skill). Privacy, AGENTS.md support and spinner verbs stay on. Explicit values already set stay.
 
 Item `judge`: sets `env.STARTER_JUDGE` to `"1"` and writes an empty overlay `judge-rules.json` when absent. Turns on this plugin's PreToolUse judge-hook: deny, allow, gated and escalate rules (destructive filesystem, git, database and cloud commands; secrets; privilege; dependency pins escalate to a `claude -p` check). Complete ruleset ships with the plugin and updates with it; overlay keys `rules`, `only`, `disable`, `override` customize it. Needs `bash` and `jq`. Fresh overlay disables the `memory` rule category unless `memory` is selected now or `autoMemoryEnabled` is already false; item `memory` lifts that disable (prints `judge memory rules on`).
 
@@ -46,7 +48,7 @@ Target is `settings.json` and `rules/` in `CLAUDE_CONFIG_DIR`, else `~/.claude`;
 
 ```mermaid
 flowchart TD
-  ask["AskUserQuestion, first call, three questions: multiSelect memory, workflows, recap, suggestions; multiSelect idlecompact, style, survey, codemode; multiSelect judge, writingguard, bypass, adaptive"] --> ask2["AskUserQuestion, second call: multiSelect advisor, chat, coding, writing; yes/no skills"] --> any{"any item selected"}
+  ask["AskUserQuestion, first call, three questions: multiSelect memory, workflows, recap, suggestions; multiSelect idlecompact, style, survey, codemode; multiSelect judge, writingguard, bypass, adaptive"] --> ask2["AskUserQuestion, second call: multiSelect advisor, chat, coding, writing; multiSelect skills, builtins"] --> any{"any item selected"}
   any -->|no| stop["stop, run nothing"]
   any -->|yes| os{"$env:OS is Windows_NT, or uname -s starts with MINGW, MSYS or CYGWIN"}
   os -->|yes| win["Windows command with selected names"]

@@ -1,9 +1,9 @@
 # Opt-in user-scope Claude Code preferences.
-# Args: workflows memory recap suggestions idlecompact style survey codemode adaptive skills judge writingguard bypass advisor chat coding writing
+# Args: workflows memory recap suggestions idlecompact style survey codemode adaptive skills builtins judge writingguard bypass advisor chat coding writing
 param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Names)
 $ErrorActionPreference = 'Stop'
 
-$list = 'workflows memory recap suggestions idlecompact style survey codemode adaptive skills judge writingguard bypass advisor chat coding writing'
+$list = 'workflows memory recap suggestions idlecompact style survey codemode adaptive skills builtins judge writingguard bypass advisor chat coding writing'
 $spec = @{
     workflows   = @('disableWorkflows', $true)
     memory      = @('autoMemoryEnabled', $false)
@@ -20,9 +20,9 @@ $spec = @{
 $rules = @('advisor', 'chat', 'coding', 'writing')
 if (-not $Names) { Write-Output "usage: setup.ps1 $list"; exit 2 }
 foreach ($n in $Names) {
-    if (-not $spec.ContainsKey($n) -and $rules -notcontains $n -and $n -ne 'bypass' -and $n -ne 'skills') { Write-Output "unknown name: $n ($list)"; exit 2 }
+    if (-not $spec.ContainsKey($n) -and $rules -notcontains $n -and $n -ne 'bypass' -and $n -ne 'skills' -and $n -ne 'builtins') { Write-Output "unknown name: $n ($list)"; exit 2 }
 }
-$hasSettings = [bool]($Names | Where-Object { $spec.ContainsKey($_) -or $_ -eq 'bypass' -or $_ -eq 'skills' })
+$hasSettings = [bool]($Names | Where-Object { $spec.ContainsKey($_) -or $_ -eq 'bypass' -or $_ -eq 'skills' -or $_ -eq 'builtins' })
 $hasRules = [bool]($Names | Where-Object { $rules -contains $_ })
 
 $dir = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $HOME '.claude' }
@@ -112,6 +112,19 @@ function Enable-MemoryRules {
 $changed = $false
 foreach ($n in $Names) {
     if ($n -eq 'bypass') { continue }
+    if ($n -eq 'builtins') {
+        # Built-in plugins that give a session nothing: telemetry, plugin-authoring.
+        $ep = $cfg.PSObject.Properties['enabledPlugins']
+        if (-not $ep -or $null -eq $ep.Value -or $ep.Value.GetType().Name -ne 'PSCustomObject') { $cfg | Add-Member -NotePropertyName enabledPlugins -NotePropertyValue ([pscustomobject]@{}) -Force }
+        foreach ($b in @('cc-plugin-telemetry@builtin', 'cc-plugin-plugin-authoring@builtin')) {
+            $cur = $cfg.enabledPlugins.PSObject.Properties[$b]
+            if ($cur) { Write-Output "already enabledPlugins.$b=$($cur.Value | ConvertTo-Json -Compress)"; continue }
+            $cfg.enabledPlugins | Add-Member -NotePropertyName $b -NotePropertyValue $false
+            $changed = $true
+            Write-Output "written enabledPlugins.$b=false"
+        }
+        continue
+    }
     if ($n -eq 'skills') {
         # Bundled skills most sessions never call leave the per-session listing;
         # their /commands stay. Names already overridden keep their value.

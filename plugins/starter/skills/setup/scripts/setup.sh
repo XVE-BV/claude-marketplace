@@ -1,12 +1,12 @@
 #!/bin/sh
 # Opt-in user-scope Claude Code preferences.
-# Args: workflows memory recap suggestions idlecompact style survey codemode adaptive skills judge writingguard bypass advisor chat coding writing
+# Args: workflows memory recap suggestions idlecompact style survey codemode adaptive skills builtins judge writingguard bypass advisor chat coding writing
 set -eu
 
 dir=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
 file=$dir/settings.json
 src=$(cd "$(dirname "$0")" && pwd)/../assets/rules
-names="workflows memory recap suggestions idlecompact style survey codemode adaptive skills judge writingguard bypass advisor chat coding writing"
+names="workflows memory recap suggestions idlecompact style survey codemode adaptive skills builtins judge writingguard bypass advisor chat coding writing"
 
 # settings item: name -> "key value"
 spec_of() {
@@ -74,7 +74,7 @@ install_rule() {
 settings=0
 ruleitems=0
 for name in "$@"; do
-  if spec_of "$name" >/dev/null 2>&1 || [ "$name" = bypass ] || [ "$name" = skills ]; then settings=1
+  if spec_of "$name" >/dev/null 2>&1 || [ "$name" = bypass ] || [ "$name" = skills ] || [ "$name" = builtins ]; then settings=1
   elif rule_of "$name" >/dev/null 2>&1; then ruleitems=1
   else echo "unknown name: $name ($names)"; exit 2
   fi
@@ -139,6 +139,18 @@ set_skills() {
     else echo "already skillOverrides.$s=$cur"; fi
   done
 }
+# builtins: Claude Code's built-in plugins that give a session nothing:
+# telemetry (lets plugins send analytics) and plugin-authoring (a skill for
+# writing Claude Code plugins). enabledPlugins NAME = false; an explicit value
+# already set is left alone.
+off_builtins="cc-plugin-telemetry@builtin cc-plugin-plugin-authoring@builtin"
+set_builtins() {
+  for b in $off_builtins; do
+    cur=$(get "enabledPlugins.$b")
+    if [ "$cur" = unset ]; then put "enabledPlugins.$b" false; echo "written enabledPlugins.$b=false"
+    else echo "already enabledPlugins.$b=$cur"; fi
+  done
+}
 # bypass: only on top of a live judge. Needs env.STARTER_JUDGE="1" in settings
 # and a real deny from the hook on the shipped probe.
 set_bypass() {
@@ -154,6 +166,7 @@ set_bypass() {
 for name in "$@"; do
   [ "$name" = bypass ] && continue
   if [ "$name" = skills ]; then set_skills; continue; fi
+  if [ "$name" = builtins ]; then set_builtins; continue; fi
   if [ "$name" = judge ]; then
     memoff=0
     case " $* " in *" memory "*) memoff=1 ;; esac
