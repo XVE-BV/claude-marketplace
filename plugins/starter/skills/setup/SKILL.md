@@ -44,7 +44,7 @@ Item `coding`: installs rule file `starter-coding.md`; think before coding, simp
 
 Item `writing`: installs rule file `starter-writing.md`; human prose with banned-word list, written artifacts only (commit messages, PR descriptions, READMEs, docs, code comments).
 
-Target is `settings.json` and `rules/` in `CLAUDE_CONFIG_DIR`, else `~/.claude`; `rules/` is user-level rules folder, loaded every session at launch. Selected settings item overwrites existing value of its key. Script creates no backup files and replaces `settings.json` atomically; writes nothing when every selected key already holds its value, creates file when missing, exits 1 naming file on invalid JSON object. Rule item copies its asset as LF and overwrites differing existing file. `CLAUDE.md` holding `core:guidelines` fence -> while `core` or `core-claude` is enabled, script skips every rule item; otherwise it cuts the fence out (backup `CLAUDE.md.bak.TIMESTAMP`) and writes the rule files.
+Target is `settings.json` and `rules/` in `CLAUDE_CONFIG_DIR`, else `~/.claude`; `rules/` is user-level rules folder, loaded every session at launch. Selected settings item overwrites existing value of its key. Script creates no backup files and replaces `settings.json` atomically; writes nothing when every selected key already holds its value, creates file when missing, exits 1 naming file on invalid JSON object. Rule item copies its asset as LF and overwrites differing existing file. `CLAUDE.md` holding `core:guidelines` fence -> while `core` or `core-claude` is enabled, script skips every rule item; otherwise it cuts the fence out (no backup) and writes the rule files.
 
 ```mermaid
 flowchart TD

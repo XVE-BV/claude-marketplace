@@ -66,7 +66,7 @@ function Install-Rule([string]$name) {
 # A core:guidelines block in CLAUDE.md (left by the retired core / core-claude
 # setups) holds the same guidance. While one of those plugins is still enabled it
 # owns the block, so rule items are skipped; otherwise the block is cut out
-# (backup first) and the rule files replace it.
+# and the rule files replace it. No backup file is written.
 $skipRules = $false
 $claudeMd = Join-Path $dir 'CLAUDE.md'
 if ($hasRules -and (Test-Path -LiteralPath $claudeMd) -and (Select-String -LiteralPath $claudeMd -SimpleMatch 'BEGIN core:guidelines' -Quiet)) {
@@ -79,12 +79,10 @@ if ($hasRules -and (Test-Path -LiteralPath $claudeMd) -and (Select-String -Liter
         Write-Output 'skipped rules: CLAUDE.md has core:guidelines and core or core-claude is still enabled'
         $skipRules = $true
     } else {
-        $bak = "$claudeMd.bak.$(Get-Date -Format yyyyMMddHHmmss)"
-        Copy-Item -LiteralPath $claudeMd -Destination $bak
         $text = [IO.File]::ReadAllText($claudeMd) -replace "`r`n", "`n"
         $text = [regex]::Replace($text, '(?s)<!-- BEGIN core:guidelines -->.*?<!-- END core:guidelines -->\n?', '')
         [IO.File]::WriteAllText($claudeMd, $text, $utf8)
-        Write-Output "removed core:guidelines block from $claudeMd (backup $bak)"
+        Write-Output "removed core:guidelines block from $claudeMd"
     }
 }
 

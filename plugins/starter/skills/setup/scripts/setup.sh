@@ -95,17 +95,16 @@ fi
 # A core:guidelines block in CLAUDE.md (left by the retired core / core-claude
 # setups) holds the same guidance. While one of those plugins is still enabled it
 # owns the block, so rule items are skipped; otherwise the block is cut out
-# (backup first) and the rule files replace it.
+# and the rule files replace it. No backup file is written.
 skip_rules=0
 if [ $ruleitems = 1 ] && [ -f "$dir/CLAUDE.md" ] && grep -q 'BEGIN core:guidelines' "$dir/CLAUDE.md"; then
   if [ -f "$file" ] && python3 -c 'import json,sys; e=json.load(open(sys.argv[1], encoding="utf-8-sig")).get("enabledPlugins") or {}; sys.exit(0 if any(v and k.split("@")[0] in ("core","core-claude") for k,v in e.items()) else 1)' "$file" 2>/dev/null; then
     echo "skipped rules: CLAUDE.md has core:guidelines and core or core-claude is still enabled"
     skip_rules=1
   else
-    bak="$dir/CLAUDE.md.bak.$(date +%Y%m%d%H%M%S)"
-    cp "$dir/CLAUDE.md" "$bak"
-    awk '/<!-- BEGIN core:guidelines -->/{s=1} !s{print} /<!-- END core:guidelines -->/{s=0; next}' "$bak" > "$dir/CLAUDE.md"
-    echo "removed core:guidelines block from $dir/CLAUDE.md (backup $bak)"
+    awk '/<!-- BEGIN core:guidelines -->/{s=1} !s{print} /<!-- END core:guidelines -->/{s=0; next}' "$dir/CLAUDE.md" > "$dir/CLAUDE.md.tmp"
+    mv "$dir/CLAUDE.md.tmp" "$dir/CLAUDE.md"
+    echo "removed core:guidelines block from $dir/CLAUDE.md"
   fi
 fi
 
