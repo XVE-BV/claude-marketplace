@@ -1,9 +1,9 @@
 # Opt-in user-scope Claude Code preferences.
-# Args: workflows memory recap suggestions idlecompact style survey advisor chat coding writing
+# Args: workflows memory recap suggestions idlecompact style survey codemode advisor chat coding writing
 param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Names)
 $ErrorActionPreference = 'Stop'
 
-$list = 'workflows memory recap suggestions idlecompact style survey advisor chat coding writing'
+$list = 'workflows memory recap suggestions idlecompact style survey codemode advisor chat coding writing'
 $spec = @{
     workflows   = @('disableWorkflows', $true)
     memory      = @('autoMemoryEnabled', $false)
@@ -12,6 +12,7 @@ $spec = @{
     idlecompact = @('idleCompaction', $false)
     style       = @('outputStyle', 'starter:ultra-concise')
     survey      = @('env.CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY', '1')
+    codemode    = @('env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE', '1')
 }
 $rules = @('advisor', 'chat', 'coding', 'writing')
 if (-not $Names) { Write-Output "usage: setup.ps1 $list"; exit 2 }

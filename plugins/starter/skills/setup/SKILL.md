@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 Never write key or rule file for unselected item; unselected items stay untouched, never set to opposite value. Every other settings key stays untouched.
 
-Items, each opt-in, nothing preselected, names exactly as listed. Second question is multi-select over `idlecompact`, `style` and `survey`. Third question is multi-select over four guideline items.
+Items, each opt-in, nothing preselected, names exactly as listed. Second question is multi-select over `idlecompact`, `style`, `survey` and `codemode`. Third question is multi-select over four guideline items.
 
 Item `memory`: sets `autoMemoryEnabled` to false; Claude stops reading and writing auto memory, subagent memory included.
 
@@ -19,6 +19,8 @@ Item `suggestions`: sets `promptSuggestionEnabled` to false; no grayed-out predi
 Item `idlecompact`: sets `idleCompaction` to false; Claude Code stops compacting long conversation while terminal session sits idle. Key needs Claude Code 2.1.290 or later.
 
 Item `survey`: sets `env.CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY` to `"1"`, only that key inside `env`, other `env` entries untouched; no session-quality rating prompt.
+
+Item `codemode`: sets `env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE` to `"1"`, only that key inside `env`, other `env` entries untouched; turns on Code Mode (experimental) for every session.
 
 Item `style`: sets `outputStyle` to `starter:ultra-concise`, output style this plugin ships; fragments, result first, tables and diagrams over prose, no preamble or recap; errors, warnings, destructive confirmations keep full detail. Applies to main conversation, not to other subagents.
 
@@ -34,7 +36,7 @@ Target is `settings.json` and `rules/` in `CLAUDE_CONFIG_DIR`, else `~/.claude`;
 
 ```mermaid
 flowchart TD
-  ask["AskUserQuestion, three questions in one call: multiSelect memory, workflows, recap, suggestions; multiSelect idlecompact, style, survey; multiSelect advisor, chat, coding, writing"] --> any{"any item selected"}
+  ask["AskUserQuestion, three questions in one call: multiSelect memory, workflows, recap, suggestions; multiSelect idlecompact, style, survey, codemode; multiSelect advisor, chat, coding, writing"] --> any{"any item selected"}
   any -->|no| stop["stop, run nothing"]
   any -->|yes| os{"$env:OS is Windows_NT, or uname -s starts with MINGW, MSYS or CYGWIN"}
   os -->|yes| win["Windows command with selected names"]

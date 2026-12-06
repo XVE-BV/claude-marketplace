@@ -1,12 +1,12 @@
 #!/bin/sh
 # Opt-in user-scope Claude Code preferences.
-# Args: workflows memory recap suggestions idlecompact style survey advisor chat coding writing
+# Args: workflows memory recap suggestions idlecompact style survey codemode advisor chat coding writing
 set -eu
 
 dir=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
 file=$dir/settings.json
 src=$(cd "$(dirname "$0")" && pwd)/../assets/rules
-names="workflows memory recap suggestions idlecompact style survey advisor chat coding writing"
+names="workflows memory recap suggestions idlecompact style survey codemode advisor chat coding writing"
 
 # settings item: name -> "key value"
 spec_of() {
@@ -18,6 +18,7 @@ spec_of() {
     idlecompact) echo "idleCompaction false" ;;
     style) echo 'outputStyle "starter:ultra-concise"' ;;
     survey) echo 'env.CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY "1"' ;;
+    codemode) echo 'env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE "1"' ;;
     *) return 1 ;;
   esac
 }
