@@ -66,5 +66,10 @@ check "skills hides a bundled skill" 'written skillOverrides.dataviz="user-invoc
 check "skills keeps an existing override" 'already skillOverrides.loop="on"' "$out"
 check "skills handles namespaced names" 'written skillOverrides.anthropic-skills:pptx' "$out"
 
+fresh
+out=$(sh "$SETUP" builtins)
+check "builtins turns telemetry off" 'written enabledPlugins.cc-plugin-telemetry@builtin=false' "$out"
+check "builtins rerun is idempotent" 'already enabledPlugins.cc-plugin-plugin-authoring@builtin=false' "$(sh "$SETUP" builtins)"
+
 echo "setup: $pass passed, $fail failed"
 [ "$fail" = 0 ]
