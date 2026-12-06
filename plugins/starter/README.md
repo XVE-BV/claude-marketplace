@@ -1,6 +1,6 @@
 # starter
 
-Starter settings for Claude Code: one skill, `/starter:setup`, which never triggers on its own, and one output style, `ultra-concise`.
+Starter settings for Claude Code: `/starter:setup` and `/starter:doctor`, which never trigger on their own; `session-handoff`, a structured end-of-session summary before `/clear` (triggers on "session handoff", "wrap up session"); two guard hooks that stay off until setup turns them on; and one output style, `ultra-concise`.
 
 `setup` asks which user-scope preferences to apply, and writes only those to `settings.json` and `rules/` (in `CLAUDE_CONFIG_DIR`, else `~/.claude`):
 
