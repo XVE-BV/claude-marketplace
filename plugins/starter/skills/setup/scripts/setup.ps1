@@ -1,9 +1,9 @@
 # Opt-in user-scope Claude Code preferences.
-# Args: workflows memory recap suggestions idlecompact style survey codemode advisor chat coding writing
+# Args: workflows memory recap suggestions idlecompact style survey codemode adaptive judge writingguard bypass advisor chat coding writing
 param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Names)
 $ErrorActionPreference = 'Stop'
 
-$list = 'workflows memory recap suggestions idlecompact style survey codemode advisor chat coding writing'
+$list = 'workflows memory recap suggestions idlecompact style survey codemode adaptive judge writingguard bypass advisor chat coding writing'
 $spec = @{
     workflows   = @('disableWorkflows', $true)
     memory      = @('autoMemoryEnabled', $false)
@@ -13,13 +13,16 @@ $spec = @{
     style       = @('outputStyle', 'starter:ultra-concise')
     survey      = @('env.CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY', '1')
     codemode    = @('env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE', '1')
+    adaptive    = @('env.CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING', '1')
+    judge       = @('env.STARTER_JUDGE', '1')
+    writingguard = @('env.STARTER_WRITING_GUARD', '1')
 }
 $rules = @('advisor', 'chat', 'coding', 'writing')
 if (-not $Names) { Write-Output "usage: setup.ps1 $list"; exit 2 }
 foreach ($n in $Names) {
-    if (-not $spec.ContainsKey($n) -and $rules -notcontains $n) { Write-Output "unknown name: $n ($list)"; exit 2 }
+    if (-not $spec.ContainsKey($n) -and $rules -notcontains $n -and $n -ne 'bypass') { Write-Output "unknown name: $n ($list)"; exit 2 }
 }
-$hasSettings = [bool]($Names | Where-Object { $spec.ContainsKey($_) })
+$hasSettings = [bool]($Names | Where-Object { $spec.ContainsKey($_) -or $_ -eq 'bypass' })
 $hasRules = [bool]($Names | Where-Object { $rules -contains $_ })
 
 $dir = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $HOME '.claude' }
@@ -60,15 +63,44 @@ function Install-Rule([string]$name) {
     Write-Output "written rule $t"
 }
 
+# A core:guidelines block in CLAUDE.md (left by the retired core / core-claude
+# setups) holds the same guidance. While one of those plugins is still enabled it
+# owns the block, so rule items are skipped; otherwise the block is cut out
+# (backup first) and the rule files replace it.
 $skipRules = $false
 $claudeMd = Join-Path $dir 'CLAUDE.md'
 if ($hasRules -and (Test-Path -LiteralPath $claudeMd) -and (Select-String -LiteralPath $claudeMd -SimpleMatch 'BEGIN core:guidelines' -Quiet)) {
-    Write-Output 'skipped rules: CLAUDE.md already has core:guidelines'
-    $skipRules = $true
+    $coreOn = $false
+    if (Test-Path -LiteralPath $file) {
+        try { $ep = ([IO.File]::ReadAllText($file) | ConvertFrom-Json).enabledPlugins } catch { $ep = $null }
+        if ($ep) { foreach ($p in $ep.PSObject.Properties) { if ($p.Value -eq $true -and @('core', 'core-claude') -contains ($p.Name -split '@')[0]) { $coreOn = $true } } }
+    }
+    if ($coreOn) {
+        Write-Output 'skipped rules: CLAUDE.md has core:guidelines and core or core-claude is still enabled'
+        $skipRules = $true
+    } else {
+        $bak = "$claudeMd.bak.$(Get-Date -Format yyyyMMddHHmmss)"
+        Copy-Item -LiteralPath $claudeMd -Destination $bak
+        $text = [IO.File]::ReadAllText($claudeMd) -replace "`r`n", "`n"
+        $text = [regex]::Replace($text, '(?s)<!-- BEGIN core:guidelines -->.*?<!-- END core:guidelines -->\n?', '')
+        [IO.File]::WriteAllText($claudeMd, $text, $utf8)
+        Write-Output "removed core:guidelines block from $claudeMd (backup $bak)"
+    }
+}
+
+$hooks = Join-Path $PSScriptRoot '..\..\..\hooks'
+function Write-Overlay {
+    $o = Join-Path $dir 'judge-rules.json'
+    if (Test-Path -LiteralPath $o) { Write-Output "already overlay $o"; return }
+    $doc = '{"_comment": "Local overlay for the starter judge. The complete ruleset ships with the plugin (hooks/judge-rules.json); this file only customizes it. rules: local additions, evaluated first. only: keep just these shipped ids or _category values. disable: drop these. override: rule id -> partial rule, shallow-merged in place.", "rules": [], "only": [], "disable": [], "override": {}}'
+    [IO.File]::WriteAllText($o, $doc + "`n", $utf8)
+    Write-Output "written overlay $o"
 }
 
 $changed = $false
 foreach ($n in $Names) {
+    if ($n -eq 'bypass') { continue }
+    if ($n -eq 'judge') { Write-Overlay }
     if ($rules -contains $n) {
         if (-not $skipRules) { Install-Rule $n }
         continue
@@ -91,6 +123,30 @@ foreach ($n in $Names) {
     $obj | Add-Member -NotePropertyName $leaf -NotePropertyValue $val -Force
     $changed = $true
     Write-Output "written $shown"
+}
+
+# bypass last, so a judge item in the same run counts: only on top of a live
+# judge (env.STARTER_JUDGE = "1" and a real deny from the hook on the probe).
+if ($Names -contains 'bypass') {
+    $envObj = $cfg.PSObject.Properties['env']
+    $judgeOn = $envObj -and $envObj.Value.PSObject.Properties['STARTER_JUDGE'] -and $envObj.Value.STARTER_JUDGE -eq '1'
+    $mode = $cfg.PSObject.Properties['permissions']
+    if (-not $judgeOn) { Write-Output 'refused bypass: judge is not on (select judge too)' }
+    elseif (-not (Get-Command bash -ErrorAction SilentlyContinue) -or -not (Get-Command jq -ErrorAction SilentlyContinue)) { Write-Output 'refused bypass: the judge needs bash and jq' }
+    else {
+        $env:STARTER_JUDGE = '1'
+        Get-Content -Raw -LiteralPath (Join-Path $hooks 'probe-payload.json') | bash (Join-Path $hooks 'judge-hook.sh') *> $null
+        $rc = $LASTEXITCODE
+        Remove-Item Env:STARTER_JUDGE
+        if ($rc -ne 2) { Write-Output "refused bypass: judge probe did not deny (exit $rc)" }
+        elseif ($mode -and $mode.Value.PSObject.Properties['defaultMode'] -and $mode.Value.defaultMode -ceq 'bypassPermissions') { Write-Output 'already permissions.defaultMode="bypassPermissions"' }
+        else {
+            if (-not $mode -or $null -eq $mode.Value -or $mode.Value.GetType().Name -ne 'PSCustomObject') { $cfg | Add-Member -NotePropertyName permissions -NotePropertyValue ([pscustomobject]@{}) -Force }
+            $cfg.permissions | Add-Member -NotePropertyName defaultMode -NotePropertyValue 'bypassPermissions' -Force
+            $changed = $true
+            Write-Output 'written permissions.defaultMode="bypassPermissions"'
+        }
+    }
 }
 
 if ($hasSettings -and ($changed -or -not $existed)) {

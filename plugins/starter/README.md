@@ -13,13 +13,24 @@ Starter settings for Claude Code: one skill, `/starter:setup`, which never trigg
 | `idlecompact` | `idleCompaction: false` | No compaction of a long conversation while the terminal sits idle. Needs Claude Code 2.1.290 or later. The first message after the one-hour prompt cache expires then resends the whole conversation uncached; `/compact` and auto-compact still work. |
 | `survey` | `env.CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY: "1"` | No session-quality rating prompt. Only that entry inside `env` is set; other `env` entries stay. Applies from the next session. |
 | `codemode` | `env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: "1"` | Code Mode (experimental) on in user scope. Only that entry inside `env` is set. Applies from the next session. |
+| `adaptive` | `env.CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING: "1"` | Fixed thinking budget instead of adaptive. Only that entry inside `env` is set. |
+| `judge` | `env.STARTER_JUDGE: "1"`, plus `judge-rules.json` (empty overlay, only when absent) | Turns on the judge-hook (below). Needs `bash` and `jq`. |
+| `writingguard` | `env.STARTER_WRITING_GUARD: "1"` | Turns on the writing-guard (below). |
+| `bypass` | `permissions.defaultMode: "bypassPermissions"` | No permission prompts; the judge is the gate. Refused, with nothing written, unless the judge is on and denies the shipped probe. |
 | `style` | `outputStyle: "starter:ultra-concise"` | Selects the output style below. |
 | `advisor` | `rules/starter-advisor.md` | Advisor checkpoints, decisive thinking, compaction survival. About 350 tokens. |
 | `chat` | `rules/starter-chat.md` | TL;DR user-facing messages, questions only at the bottom. About 170 tokens. |
 | `coding` | `rules/starter-coding.md` | Think before coding, simplicity, surgical changes, goal-driven work, review mindset. About 320 tokens. |
 | `writing` | `rules/starter-writing.md` | Human prose with a banned-word list, for written artifacts only (commit messages, PR descriptions, READMEs, docs, code comments). About 270 tokens. |
 
-The four rule files go in `~/.claude/rules/`, the documented user-level rules folder, which loads at launch in every project. Each costs input tokens in every session, so pick only what you want; deleting a file removes it. The text is the guideline set from `core-claude`'s `CLAUDE.md` block, without its org-specific lines, and with the Writing rule limited to written artifacts so it does not fight an output style. `setup` never edits your `CLAUDE.md`. If that file already holds a `core:guidelines` block it skips the rule files, to avoid loading the same guidance twice. A changed rule file is overwritten with no backup, so keep hand edits elsewhere.
+The four rule files go in `~/.claude/rules/`, the documented user-level rules folder, which loads at launch in every project. Each costs input tokens in every session, so pick only what you want; deleting a file removes it. The text is the guideline set from `core-claude`'s `CLAUDE.md` block, without its org-specific lines, and with the Writing rule limited to written artifacts so it does not fight an output style. If your `CLAUDE.md` holds a `core:guidelines` block from the retired `core` / `core-claude` setups, the rule items skip while one of those plugins is enabled; once it is not, they cut the block out (backup `CLAUDE.md.bak.*`) and write the rule files instead. Nothing else in `CLAUDE.md` is touched. A changed rule file is overwritten with no backup, so keep hand edits elsewhere.
+
+## Guards
+
+Two hooks ship with the plugin and update with it. Both are OFF until their setup item sets the env switch, so enabling `starter` alone changes nothing.
+
+- **judge-hook** (PreToolUse, every tool): a rules engine that denies, allows, gates or escalates tool calls. It reads invoked commands, not text, so reading a file that names `rm -rf` is fine and running it is not. Covers destructive filesystem, git (force push, protected branches, `reset --hard`), database and cloud commands, secrets, privilege, and dependency version pins (escalated to a one-shot `claude -p` check). Skyline MCP tools are judged like the built-in ones. The complete ruleset is `hooks/judge-rules.json`; `~/.claude/judge-rules.json` is an overlay (`rules` added first, `only`, `disable`, `override` by rule id). Tests: `bash plugins/starter/tests/judge-hook.test.sh`.
+- **writing-guard** (PostToolUse, Write/Edit): flags AI writing tells (the `writing` rule's banned words, em-dash density) in newly written prose only, never the rest of a file.
 
 ## ultra-concise
 
@@ -31,4 +42,4 @@ Windows uses `scripts/setup.ps1` (PowerShell 5.1 or 7). macOS and Linux use `scr
 
 A repository's own settings file overrides user scope when it sets the same key, so a project can turn auto memory back on. Existing memory files stay on disk; they just aren't loaded.
 
-Permissions are not part of `setup`.
+Permissions change only through `bypass`, and only on top of a live judge.
