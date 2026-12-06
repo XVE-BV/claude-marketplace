@@ -24,7 +24,7 @@ Item `codemode`: sets `env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE` to `"1"`, only th
 
 Item `adaptive`: sets `env.CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING` to `"1"`, only that key inside `env`; thinking budget stays fixed instead of adapting per turn.
 
-Item `judge`: sets `env.STARTER_JUDGE` to `"1"` and writes an empty overlay `judge-rules.json` when absent. Turns on this plugin's PreToolUse judge-hook: deny, allow, gated and escalate rules (destructive filesystem, git, database and cloud commands; secrets; privilege; dependency pins escalate to a `claude -p` check). Complete ruleset ships with the plugin and updates with it; overlay keys `rules`, `only`, `disable`, `override` customize it. Needs `bash` and `jq`.
+Item `judge`: sets `env.STARTER_JUDGE` to `"1"` and writes an empty overlay `judge-rules.json` when absent. Turns on this plugin's PreToolUse judge-hook: deny, allow, gated and escalate rules (destructive filesystem, git, database and cloud commands; secrets; privilege; dependency pins escalate to a `claude -p` check). Complete ruleset ships with the plugin and updates with it; overlay keys `rules`, `only`, `disable`, `override` customize it. Needs `bash` and `jq`. Fresh overlay disables the `memory` rule category unless `memory` is selected now or `autoMemoryEnabled` is already false; item `memory` lifts that disable (prints `judge memory rules on`).
 
 Item `writingguard`: sets `env.STARTER_WRITING_GUARD` to `"1"`; PostToolUse hook flags AI writing tells in newly written prose files.
 

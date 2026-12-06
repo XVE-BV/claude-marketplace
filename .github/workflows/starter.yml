@@ -41,3 +41,11 @@ jobs:
           if ($out -notmatch 'written permissions.defaultMode="bypassPermissions"') { throw 'bypass not written' }
           $cfg = Get-Content -Raw (Join-Path $env:CLAUDE_CONFIG_DIR 'settings.json') | ConvertFrom-Json
           if ($cfg.env.STARTER_JUDGE -ne '1' -or $cfg.env.CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING -ne '1') { throw 'env keys missing' }
+      - name: hooks under Git Bash (off without switch, judge denies when on)
+        shell: bash
+        run: |
+          H=plugins/starter/hooks
+          STARTER_JUDGE= bash $H/judge-hook.sh < $H/probe-payload.json
+          set +e; STARTER_JUDGE=1 bash $H/judge-hook.sh < $H/probe-payload.json >/dev/null 2>&1; rc=$?; set -e
+          echo on=$rc; test $rc -eq 2
+          echo '{}' | STARTER_WRITING_GUARD= bash $H/writing-guard.sh

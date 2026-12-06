@@ -73,7 +73,7 @@ set -uo pipefail
 # not extend to "your JSON did not parse", because that would let a typo in a
 # local file silently disarm the gate.
 HOOK_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd) || HOOK_DIR=""
-USER_RULES="$HOME/.claude/judge-rules.json"
+USER_RULES="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/judge-rules.json"
 LLM_TIMEOUT_SECONDS="${JUDGE_LLM_TIMEOUT:-10}"
 LLM_MODEL="${JUDGE_LLM_MODEL:-claude-haiku-4-5-20251001}"
 CACHE_FILE="${TMPDIR:-/tmp}/judge-rules-cache-$(id -u)"
@@ -779,7 +779,7 @@ while IFS='|' read -r R_ID R_TOOL R_CLASS R_PAT_B64 R_REASON_B64 R_PROMPT_B64 R_
       fi
       # The hook writes the audit line, not the model: rule, probe argv,
       # output, verdict. Accountability the judge cannot shade.
-      AUDIT_FILE="${JUDGE_AUDIT_FILE:-$HOME/.claude/judge-audit.jsonl}"
+      AUDIT_FILE="${JUDGE_AUDIT_FILE:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/judge-audit.jsonl}"
       jq -nc --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg rule "${R_ID:-}" --arg tool "$RAW_TOOL" \
         --argjson probe "$SUBSTITUTED" --arg rc "$PROBE_RC" \
         --arg out "$(printf '%.200s' "$PROBE_OUT")" \

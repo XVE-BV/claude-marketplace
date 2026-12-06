@@ -89,18 +89,34 @@ if ($hasRules -and (Test-Path -LiteralPath $claudeMd) -and (Select-String -Liter
 }
 
 $hooks = Join-Path $PSScriptRoot '..\..\..\hooks'
-function Write-Overlay {
+# The shipped "memory" rules deny writes into Claude's memory folders; they belong
+# to the memory item, so a fresh overlay disables them unless memory is off.
+function Write-Overlay([bool]$memOff) {
     $o = Join-Path $dir 'judge-rules.json'
     if (Test-Path -LiteralPath $o) { Write-Output "already overlay $o"; return }
-    $doc = '{"_comment": "Local overlay for the starter judge. The complete ruleset ships with the plugin (hooks/judge-rules.json); this file only customizes it. rules: local additions, evaluated first. only: keep just these shipped ids or _category values. disable: drop these. override: rule id -> partial rule, shallow-merged in place.", "rules": [], "only": [], "disable": [], "override": {}}'
+    $d = if ($memOff) { '[]' } else { '["memory"]' }
+    $doc = '{"_comment": "Local overlay for the starter judge. The complete ruleset ships with the plugin (hooks/judge-rules.json); this file only customizes it. rules: local additions, evaluated first. only: keep just these shipped ids or _category values. disable: drop these (\"memory\" stays here until /starter:setup memory turns auto memory off). override: rule id -> partial rule, shallow-merged in place.", "rules": [], "only": [], "disable": ' + $d + ', "override": {}}'
     [IO.File]::WriteAllText($o, $doc + "`n", $utf8)
     Write-Output "written overlay $o"
+}
+function Enable-MemoryRules {
+    $o = Join-Path $dir 'judge-rules.json'
+    if (-not (Test-Path -LiteralPath $o)) { return }
+    $ov = [IO.File]::ReadAllText($o) | ConvertFrom-Json
+    if (-not $ov.disable -or @($ov.disable) -notcontains 'memory') { return }
+    $ov.disable = @(@($ov.disable) | Where-Object { $_ -ne 'memory' })
+    [IO.File]::WriteAllText($o, (($ov | ConvertTo-Json -Depth 100) -replace "`r`n", "`n") + "`n", $utf8)
+    Write-Output "judge memory rules on in $o"
 }
 
 $changed = $false
 foreach ($n in $Names) {
     if ($n -eq 'bypass') { continue }
-    if ($n -eq 'judge') { Write-Overlay }
+    if ($n -eq 'judge') {
+        $am = $cfg.PSObject.Properties['autoMemoryEnabled']
+        Write-Overlay (($Names -contains 'memory') -or ($am -and $am.Value -eq $false))
+    }
+    if ($n -eq 'memory') { Enable-MemoryRules }
     if ($rules -contains $n) {
         if (-not $skipRules) { Install-Rule $n }
         continue

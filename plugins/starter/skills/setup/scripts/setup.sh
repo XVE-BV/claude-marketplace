@@ -110,12 +110,23 @@ if [ $ruleitems = 1 ] && [ -f "$dir/CLAUDE.md" ] && grep -q 'BEGIN core:guidelin
 fi
 
 hooks=$(cd "$(dirname "$0")/../../../hooks" && pwd)
-# write_overlay: empty judge-rules.json overlay, only when absent.
+# write_overlay MEMOFF: empty judge-rules.json overlay, only when absent. The
+# shipped "memory" rules deny writes into Claude's memory folders; they belong
+# to the memory item, so a fresh overlay disables them unless memory is off.
 write_overlay() {
   o=$dir/judge-rules.json
   if [ -f "$o" ]; then echo "already overlay $o"; return 0; fi
-  printf '%s\n' '{"_comment": "Local overlay for the starter judge. The complete ruleset ships with the plugin (hooks/judge-rules.json); this file only customizes it. rules: local additions, evaluated first. only: keep just these shipped ids or _category values. disable: drop these. override: rule id -> partial rule, shallow-merged in place.", "rules": [], "only": [], "disable": [], "override": {}}' > "$o"
+  if [ "$1" = 1 ]; then d='[]'; else d='["memory"]'; fi
+  printf '%s\n' '{"_comment": "Local overlay for the starter judge. The complete ruleset ships with the plugin (hooks/judge-rules.json); this file only customizes it. rules: local additions, evaluated first. only: keep just these shipped ids or _category values. disable: drop these (\"memory\" stays here until /starter:setup memory turns auto memory off). override: rule id -> partial rule, shallow-merged in place.", "rules": [], "only": [], "disable": '"$d"', "override": {}}' > "$o"
   echo "written overlay $o"
+}
+# memory_rules_on: memory item lifts the "memory" disable from an existing overlay.
+memory_rules_on() {
+  o=$dir/judge-rules.json
+  [ -f "$o" ] || return 0
+  python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p, encoding="utf-8-sig"))
+if "memory" not in (d.get("disable") or []): sys.exit(1)
+d["disable"]=[x for x in d["disable"] if x!="memory"]; open(p,"w",encoding="utf-8",newline="\n").write(json.dumps(d, indent=2, ensure_ascii=False)+"\n")' "$o" 2>/dev/null && echo "judge memory rules on in $o" || true
 }
 # bypass: only on top of a live judge. Needs env.STARTER_JUDGE="1" in settings
 # and a real deny from the hook on the shipped probe.
@@ -131,7 +142,13 @@ set_bypass() {
 
 for name in "$@"; do
   [ "$name" = bypass ] && continue
-  [ "$name" = judge ] && write_overlay
+  if [ "$name" = judge ]; then
+    memoff=0
+    case " $* " in *" memory "*) memoff=1 ;; esac
+    [ -f "$file" ] && [ "$(get autoMemoryEnabled)" = false ] && memoff=1
+    write_overlay $memoff
+  fi
+  [ "$name" = memory ] && memory_rules_on
   if spec=$(spec_of "$name" 2>/dev/null); then
     key=${spec% *}
     val=${spec#* }

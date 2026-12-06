@@ -1,0 +1,2 @@
+# Hooks and scripts run under bash on every OS, Git Bash on Windows; CRLF breaks them.
+*.sh text eol=lf

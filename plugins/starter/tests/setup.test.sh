@@ -34,5 +34,30 @@ check "rule file written in its place" "written rule" "$out"
 check "rest of CLAUDE.md kept" "top
 bottom" "$(cat "$CLAUDE_CONFIG_DIR/CLAUDE.md")"
 
+fresh
+sh "$SETUP" judge >/dev/null
+check "judge without memory disables the memory rules" '"memory"' "$(cat "$CLAUDE_CONFIG_DIR/judge-rules.json")"
+check "memory item lifts them" "judge memory rules on" "$(sh "$SETUP" memory)"
+check "overlay no longer disables memory" '"disable": []' "$(cat "$CLAUDE_CONFIG_DIR/judge-rules.json")"
+fresh
+sh "$SETUP" memory judge >/dev/null
+check "memory and judge together keep the rules on" '"disable": []' "$(cat "$CLAUDE_CONFIG_DIR/judge-rules.json")"
+
+# Live hooks: off without their switch, on with it. The overlay comes from this
+# scratch config dir, so the memory rule obeys the disable written above.
+HOOKS="$(cd "$(dirname "$0")/../hooks" && pwd)"
+MEM='{"tool_name":"Write","tool_input":{"file_path":"/u/.claude/projects/p/memory/n.md","content":"x"}}'
+printf '%s' "$MEM" | STARTER_JUDGE=1 bash "$HOOKS/judge-hook.sh" >/dev/null 2>&1; check "memory write denied when memory is off" "2" "$?"
+fresh
+sh "$SETUP" judge >/dev/null
+printf '%s' "$MEM" | STARTER_JUDGE=1 bash "$HOOKS/judge-hook.sh" >/dev/null 2>&1; check "memory write allowed while memory is on" "0" "$?"
+STARTER_JUDGE= bash "$HOOKS/judge-hook.sh" < "$HOOKS/probe-payload.json" >/dev/null 2>&1; check "judge off without its switch" "0" "$?"
+STARTER_JUDGE=1 bash "$HOOKS/judge-hook.sh" < "$HOOKS/probe-payload.json" >/dev/null 2>&1; check "judge denies the probe when on" "2" "$?"
+# The vocabulary scan needs 150+ new words of prose.
+WORDS=$(i=0; while [ $i -lt 40 ]; do printf 'we delve into it '; i=$((i + 1)); done)
+WG='{"tool_name":"Write","tool_input":{"file_path":"/tmp/n.md","content":"'"$WORDS"'"}}'
+out=$(printf '%s' "$WG" | STARTER_WRITING_GUARD= bash "$HOOKS/writing-guard.sh" 2>&1); check "writing-guard off without its switch" "[0:]" "[$?:$out]"
+out=$(printf '%s' "$WG" | STARTER_WRITING_GUARD=1 bash "$HOOKS/writing-guard.sh" 2>&1); check "writing-guard flags tells when on" "delve" "$out"
+
 echo "setup: $pass passed, $fail failed"
 [ "$fail" = 0 ]
