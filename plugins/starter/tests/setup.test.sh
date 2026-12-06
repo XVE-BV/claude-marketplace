@@ -59,5 +59,12 @@ WG='{"tool_name":"Write","tool_input":{"file_path":"/tmp/n.md","content":"'"$WOR
 out=$(printf '%s' "$WG" | STARTER_WRITING_GUARD= bash "$HOOKS/writing-guard.sh" 2>&1); check "writing-guard off without its switch" "[0:]" "[$?:$out]"
 out=$(printf '%s' "$WG" | STARTER_WRITING_GUARD=1 bash "$HOOKS/writing-guard.sh" 2>&1); check "writing-guard flags tells when on" "delve" "$out"
 
+fresh
+printf '{"skillOverrides": {"loop": "on"}}\n' > "$CLAUDE_CONFIG_DIR/settings.json"
+out=$(sh "$SETUP" skills)
+check "skills hides a bundled skill" 'written skillOverrides.dataviz="user-invocable-only"' "$out"
+check "skills keeps an existing override" 'already skillOverrides.loop="on"' "$out"
+check "skills handles namespaced names" 'written skillOverrides.anthropic-skills:pptx' "$out"
+
 echo "setup: $pass passed, $fail failed"
 [ "$fail" = 0 ]

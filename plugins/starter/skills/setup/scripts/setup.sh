@@ -1,12 +1,12 @@
 #!/bin/sh
 # Opt-in user-scope Claude Code preferences.
-# Args: workflows memory recap suggestions idlecompact style survey codemode adaptive judge writingguard bypass advisor chat coding writing
+# Args: workflows memory recap suggestions idlecompact style survey codemode adaptive skills judge writingguard bypass advisor chat coding writing
 set -eu
 
 dir=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
 file=$dir/settings.json
 src=$(cd "$(dirname "$0")" && pwd)/../assets/rules
-names="workflows memory recap suggestions idlecompact style survey codemode adaptive judge writingguard bypass advisor chat coding writing"
+names="workflows memory recap suggestions idlecompact style survey codemode adaptive skills judge writingguard bypass advisor chat coding writing"
 
 # settings item: name -> "key value"
 spec_of() {
@@ -74,7 +74,7 @@ install_rule() {
 settings=0
 ruleitems=0
 for name in "$@"; do
-  if spec_of "$name" >/dev/null 2>&1 || [ "$name" = bypass ]; then settings=1
+  if spec_of "$name" >/dev/null 2>&1 || [ "$name" = bypass ] || [ "$name" = skills ]; then settings=1
   elif rule_of "$name" >/dev/null 2>&1; then ruleitems=1
   else echo "unknown name: $name ($names)"; exit 2
   fi
@@ -128,6 +128,17 @@ memory_rules_on() {
 if "memory" not in (d.get("disable") or []): sys.exit(1)
 d["disable"]=[x for x in d["disable"] if x!="memory"]; open(p,"w",encoding="utf-8",newline="\n").write(json.dumps(d, indent=2, ensure_ascii=False)+"\n")' "$o" 2>/dev/null && echo "judge memory rules on in $o" || true
 }
+# skills: bundled skills most sessions never call leave the per-session skill
+# listing (skillOverrides NAME = "user-invocable-only"); their /commands stay.
+# Only names not already overridden are written, so a choice you made stays.
+hidden_skills="dataviz schedule loop keybindings-help fewer-permission-prompts claude-approvals plugin-authoring init security-review anthropic-skills:built-in-browser anthropic-skills:chrome-browser anthropic-skills:computer-use anthropic-skills:deep-research anthropic-skills:docs anthropic-skills:docx anthropic-skills:google-workspace anthropic-skills:import-memory anthropic-skills:morning anthropic-skills:pdf anthropic-skills:pptx anthropic-skills:skill-creator anthropic-skills:xlsx"
+set_skills() {
+  for s in $hidden_skills; do
+    cur=$(get "skillOverrides.$s")
+    if [ "$cur" = unset ]; then put "skillOverrides.$s" '"user-invocable-only"'; echo "written skillOverrides.$s=\"user-invocable-only\""
+    else echo "already skillOverrides.$s=$cur"; fi
+  done
+}
 # bypass: only on top of a live judge. Needs env.STARTER_JUDGE="1" in settings
 # and a real deny from the hook on the shipped probe.
 set_bypass() {
@@ -142,6 +153,7 @@ set_bypass() {
 
 for name in "$@"; do
   [ "$name" = bypass ] && continue
+  if [ "$name" = skills ]; then set_skills; continue; fi
   if [ "$name" = judge ]; then
     memoff=0
     case " $* " in *" memory "*) memoff=1 ;; esac
