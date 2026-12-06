@@ -137,6 +137,7 @@ if ($Names -contains 'bypass') {
         $env:STARTER_JUDGE = '1'
         Get-Content -Raw -LiteralPath (Join-Path $hooks 'probe-payload.json') | bash (Join-Path $hooks 'judge-hook.sh') *> $null
         $rc = $LASTEXITCODE
+        $global:LASTEXITCODE = 0  # the probe exits 2 by design; do not leak it as this script's status
         Remove-Item Env:STARTER_JUDGE
         if ($rc -ne 2) { Write-Output "refused bypass: judge probe did not deny (exit $rc)" }
         elseif ($mode -and $mode.Value.PSObject.Properties['defaultMode'] -and $mode.Value.defaultMode -ceq 'bypassPermissions') { Write-Output 'already permissions.defaultMode="bypassPermissions"' }
