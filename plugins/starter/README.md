@@ -14,6 +14,7 @@ Starter settings for Claude Code: one skill, `/starter:setup`, which never trigg
 | `survey` | `env.CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY: "1"` | No session-quality rating prompt. Only that entry inside `env` is set; other `env` entries stay. Applies from the next session. |
 | `codemode` | `env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: "1"` | Code Mode (experimental) on in user scope. Only that entry inside `env` is set. Applies from the next session. |
 | `adaptive` | `env.CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING: "1"` | Fixed thinking budget instead of adaptive. Only that entry inside `env` is set. |
+| `skills` | `skillOverrides.NAME: "user-invocable-only"` for 22 bundled skills | Drops bundled skills most sessions never call (dataviz, schedule, loop, keybindings-help, init, security-review, plugin-authoring, the Office/browser/Google `anthropic-skills:*` set and others; full list in `setup.sh`) from the skill listing each session loads. Their `/commands` still work. Kept listed: `update-config`, `code-review`, `simplify`, `claude-api`, `run`. Names you already overrode are left alone. |
 | `judge` | `env.STARTER_JUDGE: "1"`, plus `judge-rules.json` (empty overlay, only when absent) | Turns on the judge-hook (below). Needs `bash` and `jq`. |
 | `writingguard` | `env.STARTER_WRITING_GUARD: "1"` | Turns on the writing-guard (below). |
 | `bypass` | `permissions.defaultMode: "bypassPermissions"` | No permission prompts; the judge is the gate. Refused, with nothing written, unless the judge is on and denies the shipped probe. |

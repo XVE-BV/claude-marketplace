@@ -1,9 +1,9 @@
 # Opt-in user-scope Claude Code preferences.
-# Args: workflows memory recap suggestions idlecompact style survey codemode adaptive judge writingguard bypass advisor chat coding writing
+# Args: workflows memory recap suggestions idlecompact style survey codemode adaptive skills judge writingguard bypass advisor chat coding writing
 param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Names)
 $ErrorActionPreference = 'Stop'
 
-$list = 'workflows memory recap suggestions idlecompact style survey codemode adaptive judge writingguard bypass advisor chat coding writing'
+$list = 'workflows memory recap suggestions idlecompact style survey codemode adaptive skills judge writingguard bypass advisor chat coding writing'
 $spec = @{
     workflows   = @('disableWorkflows', $true)
     memory      = @('autoMemoryEnabled', $false)
@@ -20,9 +20,9 @@ $spec = @{
 $rules = @('advisor', 'chat', 'coding', 'writing')
 if (-not $Names) { Write-Output "usage: setup.ps1 $list"; exit 2 }
 foreach ($n in $Names) {
-    if (-not $spec.ContainsKey($n) -and $rules -notcontains $n -and $n -ne 'bypass') { Write-Output "unknown name: $n ($list)"; exit 2 }
+    if (-not $spec.ContainsKey($n) -and $rules -notcontains $n -and $n -ne 'bypass' -and $n -ne 'skills') { Write-Output "unknown name: $n ($list)"; exit 2 }
 }
-$hasSettings = [bool]($Names | Where-Object { $spec.ContainsKey($_) -or $_ -eq 'bypass' })
+$hasSettings = [bool]($Names | Where-Object { $spec.ContainsKey($_) -or $_ -eq 'bypass' -or $_ -eq 'skills' })
 $hasRules = [bool]($Names | Where-Object { $rules -contains $_ })
 
 $dir = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $HOME '.claude' }
@@ -112,6 +112,20 @@ function Enable-MemoryRules {
 $changed = $false
 foreach ($n in $Names) {
     if ($n -eq 'bypass') { continue }
+    if ($n -eq 'skills') {
+        # Bundled skills most sessions never call leave the per-session listing;
+        # their /commands stay. Names already overridden keep their value.
+        $so = $cfg.PSObject.Properties['skillOverrides']
+        if (-not $so -or $null -eq $so.Value -or $so.Value.GetType().Name -ne 'PSCustomObject') { $cfg | Add-Member -NotePropertyName skillOverrides -NotePropertyValue ([pscustomobject]@{}) -Force }
+        foreach ($s in @('dataviz', 'schedule', 'loop', 'keybindings-help', 'fewer-permission-prompts', 'claude-approvals', 'plugin-authoring', 'init', 'security-review', 'anthropic-skills:built-in-browser', 'anthropic-skills:chrome-browser', 'anthropic-skills:computer-use', 'anthropic-skills:deep-research', 'anthropic-skills:docs', 'anthropic-skills:docx', 'anthropic-skills:google-workspace', 'anthropic-skills:import-memory', 'anthropic-skills:morning', 'anthropic-skills:pdf', 'anthropic-skills:pptx', 'anthropic-skills:skill-creator', 'anthropic-skills:xlsx')) {
+            $cur = $cfg.skillOverrides.PSObject.Properties[$s]
+            if ($cur) { Write-Output "already skillOverrides.$s=$($cur.Value | ConvertTo-Json -Compress)"; continue }
+            $cfg.skillOverrides | Add-Member -NotePropertyName $s -NotePropertyValue 'user-invocable-only'
+            $changed = $true
+            Write-Output "written skillOverrides.$s=""user-invocable-only"""
+        }
+        continue
+    }
     if ($n -eq 'judge') {
         $am = $cfg.PSObject.Properties['autoMemoryEnabled']
         Write-Overlay (($Names -contains 'memory') -or ($am -and $am.Value -eq $false))
