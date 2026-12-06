@@ -1,12 +1,12 @@
 ---
 name: setup
-description: Opt-in user-scope Claude Code setup that turns off auto memory, workflows, session recap, prompt suggestions, idle compaction and feedback survey, picks the ultra-concise output style, and installs guideline rules. Use when setting up Claude Code on a new machine or when asked to run starter setup. Not for permissions.
+description: Opt-in user-scope Claude Code setup that turns off auto memory, adaptive thinking, workflows, session recap, prompt suggestions, idle compaction and feedback survey, turns on Code Mode, picks the ultra-concise output style, turns on the judge-hook safety gate and writing-guard, optionally bypassPermissions behind the judge, and installs guideline rules. Use when setting up Claude Code on a new machine or when asked to run starter setup. Permissions only through the bypass item.
 disable-model-invocation: true
 ---
 
 Never write key or rule file for unselected item; unselected items stay untouched, never set to opposite value. Every other settings key stays untouched.
 
-Items, each opt-in, nothing preselected, names exactly as listed. Second question is multi-select over `idlecompact`, `style`, `survey` and `codemode`. Third question is multi-select over four guideline items.
+Items, each opt-in, nothing preselected, names exactly as listed. Second question is multi-select over `idlecompact`, `style`, `survey` and `codemode`. Third question is multi-select over `judge`, `writingguard`, `bypass` and `adaptive`. Fourth question is multi-select over four guideline items.
 
 Item `memory`: sets `autoMemoryEnabled` to false; Claude stops reading and writing auto memory, subagent memory included.
 
@@ -22,6 +22,14 @@ Item `survey`: sets `env.CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY` to `"1"`, only tha
 
 Item `codemode`: sets `env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE` to `"1"`, only that key inside `env`, other `env` entries untouched; turns on Code Mode (experimental) for every session.
 
+Item `adaptive`: sets `env.CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING` to `"1"`, only that key inside `env`; thinking budget stays fixed instead of adapting per turn.
+
+Item `judge`: sets `env.STARTER_JUDGE` to `"1"` and writes an empty overlay `judge-rules.json` when absent. Turns on this plugin's PreToolUse judge-hook: deny, allow, gated and escalate rules (destructive filesystem, git, database and cloud commands; secrets; privilege; dependency pins escalate to a `claude -p` check). Complete ruleset ships with the plugin and updates with it; overlay keys `rules`, `only`, `disable`, `override` customize it. Needs `bash` and `jq`. Fresh overlay disables the `memory` rule category unless `memory` is selected now or `autoMemoryEnabled` is already false; item `memory` lifts that disable (prints `judge memory rules on`).
+
+Item `writingguard`: sets `env.STARTER_WRITING_GUARD` to `"1"`; PostToolUse hook flags AI writing tells in newly written prose files.
+
+Item `bypass`: sets `permissions.defaultMode` to `"bypassPermissions"`, only when judge is on (selected now or earlier) and the judge denies the shipped probe; otherwise refused and nothing written.
+
 Item `style`: sets `outputStyle` to `starter:ultra-concise`, output style this plugin ships; fragments, result first, tables and diagrams over prose, no preamble or recap; errors, warnings, destructive confirmations keep full detail. Applies to main conversation, not to other subagents.
 
 Item `advisor`: installs rule file `starter-advisor.md`; advisor checkpoints, decisive thinking, compaction survival.
@@ -32,11 +40,11 @@ Item `coding`: installs rule file `starter-coding.md`; think before coding, simp
 
 Item `writing`: installs rule file `starter-writing.md`; human prose with banned-word list, written artifacts only (commit messages, PR descriptions, READMEs, docs, code comments).
 
-Target is `settings.json` and `rules/` in `CLAUDE_CONFIG_DIR`, else `~/.claude`; `rules/` is user-level rules folder, loaded every session at launch. Selected settings item overwrites existing value of its key. Script creates no backup files and replaces `settings.json` atomically; writes nothing when every selected key already holds its value, creates file when missing, exits 1 naming file on invalid JSON object. Rule item copies its asset as LF and overwrites differing existing file. `CLAUDE.md` holding `core:guidelines` fence -> script skips every rule item.
+Target is `settings.json` and `rules/` in `CLAUDE_CONFIG_DIR`, else `~/.claude`; `rules/` is user-level rules folder, loaded every session at launch. Selected settings item overwrites existing value of its key. Script creates no backup files and replaces `settings.json` atomically; writes nothing when every selected key already holds its value, creates file when missing, exits 1 naming file on invalid JSON object. Rule item copies its asset as LF and overwrites differing existing file. `CLAUDE.md` holding `core:guidelines` fence -> while `core` or `core-claude` is enabled, script skips every rule item; otherwise it cuts the fence out (backup `CLAUDE.md.bak.TIMESTAMP`) and writes the rule files.
 
 ```mermaid
 flowchart TD
-  ask["AskUserQuestion, three questions in one call: multiSelect memory, workflows, recap, suggestions; multiSelect idlecompact, style, survey, codemode; multiSelect advisor, chat, coding, writing"] --> any{"any item selected"}
+  ask["AskUserQuestion, three questions in one call: multiSelect memory, workflows, recap, suggestions; multiSelect idlecompact, style, survey, codemode; multiSelect judge, writingguard, bypass, adaptive; multiSelect advisor, chat, coding, writing"] --> any{"any item selected"}
   any -->|no| stop["stop, run nothing"]
   any -->|yes| os{"$env:OS is Windows_NT, or uname -s starts with MINGW, MSYS or CYGWIN"}
   os -->|yes| win["Windows command with selected names"]
@@ -48,11 +56,15 @@ Windows command: `powershell -NoProfile -ExecutionPolicy Bypass -File "${CLAUDE_
 
 macOS or Linux command: `sh "${CLAUDE_SKILL_DIR}/scripts/setup.sh"` followed by selected names, space-separated; settings items need `python3`.
 
-Script prints `created PATH`, `written KEY=VALUE`, `already KEY=VALUE`, `written rule PATH`, `already rule PATH`, `skipped rules: ...`. Line starting `invalid JSON object`, `missing asset` or `needs python3` -> relay verbatim, stop.
+Script prints `created PATH`, `written overlay PATH`, `already overlay PATH`, `refused bypass: ...`, `removed core:guidelines block ...`, `written KEY=VALUE`, `already KEY=VALUE`, `written rule PATH`, `already rule PATH`, `skipped rules: ...`. Line starting `invalid JSON object`, `missing asset` or `needs python3` -> relay verbatim, stop.
 
 After script: report per selected item written or already held; list unselected items as untouched.
 
-After `skipped rules`: tell user `CLAUDE.md` already holds core guidelines, so no rule file was written.
+After `skipped rules`: tell user `core` or `core-claude` still owns the guidelines block; uninstall it, then rerun to move to rule files.
+
+After `judge` or `writingguard` written: tell user it takes effect from the next session (restart), and `bypass` is the only item that changes permissions.
+
+After `refused bypass`: relay the reason; nothing about permissions changed.
 
 After rule item written: tell user each rule file costs input tokens every session (about 350 advisor, 170 chat, 320 coding, 270 writing), loads from next session, and deleting `rules/starter-NAME.md` removes it.
 
