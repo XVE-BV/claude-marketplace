@@ -18,7 +18,8 @@ let sessionEffort: string | undefined
 let configModel: string | undefined
 let configEffort: string | undefined
 let advisorModel: string | undefined
-// The saved auto-compact window (autoCompactWindow, per model or top level).
+// The auto-compact window: CLAUDE_CODE_AUTO_COMPACT_WINDOW, else the saved
+// autoCompactWindow (per model or top level).
 let compactSetting: unknown
 
 // The git branch, or undefined where there is none to show. branchSeq numbers
@@ -67,7 +68,10 @@ async function refresh($: EngineInterface) {
   const perModel = settings.modelSettings as Record<string, { effortLevel?: unknown }> | undefined
   const effort = nonEmpty(perModel?.[fullModel.replace(/\[.*\]$/, '')]?.effortLevel) ?? nonEmpty(settings.effortLevel)
   const perModelCompact = (settings.modelSettings as Record<string, { autoCompactWindow?: unknown }> | undefined)?.[fullModel.replace(/\[.*\]$/, '')]?.autoCompactWindow
-  const nextCompact = perModelCompact ?? settings.autoCompactWindow
+  // The variable beats the settings, as in Claude Code. A launch flag
+  // (`--autocompact`) is out of a mod's reach; a launcher sets the variable too.
+  const envCompact = nonEmpty(await $.env.get('CLAUDE_CODE_AUTO_COMPACT_WINDOW').catch(() => undefined))
+  const nextCompact = envCompact ?? perModelCompact ?? settings.autoCompactWindow
   if (nextCompact !== compactSetting) { compactSetting = nextCompact; $.ui.invalidate('ui.render') }
   const next = [fullModel, nonEmpty(settings.model), effort, nonEmpty(settings.advisorModel)]
   const now = [sessionModel, configModel, configEffort, advisorModel]

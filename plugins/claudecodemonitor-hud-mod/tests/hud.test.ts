@@ -94,6 +94,22 @@ test('colors the model pill by family and boxes the config value', async ($, on)
   expect(config?.props?.color).toBe('white')
 })
 
+test('measures the context against the saved auto-compact window', async ($, on) => {
+  world(on, { autoCompactWindow: '600k' })
+  await $.session.start({ source: 'startup', cwd: '/tmp' } as any)
+  expect(await band($)).toContain(' of 600k · ')
+})
+
+// `--autocompact` is a launch flag no mod can read; a launcher that wants the
+// band to follow it sets CLAUDE_CODE_AUTO_COMPACT_WINDOW too (conduct does),
+// and that variable beats the saved setting, as it does in Claude Code.
+test('takes CLAUDE_CODE_AUTO_COMPACT_WINDOW over the saved setting', async ($, on) => {
+  world(on, { autoCompactWindow: '600k' })
+  on('env.get', (_$: any, e: any) => ({ value: e.name === 'CLAUDE_CODE_AUTO_COMPACT_WINDOW' ? '1000000' : undefined }))
+  await $.session.start({ source: 'startup', cwd: '/tmp' } as any)
+  expect(await band($)).toContain(' of 1m · ')
+})
+
 test('takes the effort from main-loop requests only', async ($, on) => {
   world(on, { model: 'opus', effortLevel: 'high', advisorModel: 'fable' })
   engineSteps(on)
