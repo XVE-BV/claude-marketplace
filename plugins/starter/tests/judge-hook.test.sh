@@ -600,6 +600,16 @@ check_rule "the setuid rule is addressable from an overlay" \
 # Still a hard deny for the case the rule exists for.
 denies "recursive rm on an absolute path still blocked" "recursive rm" Bash \
   "$(bash_cmd 'rm -rf /Users/someone/project/build')"
+# On Windows an absolute path starts at a drive letter, and one written with
+# backslashes has to be quoted for bash.
+denies "recursive rm on a drive-letter path" "recursive rm" Bash \
+  "$(bash_cmd 'rm -rf C:/Users/someone/project/build')"
+denies "recursive rm on a quoted drive-letter path" "recursive rm" Bash \
+  "$(bash_cmd 'rm -rf "C:\Users\someone\project\build"')"
+denies "recursive rm on a single-quoted drive-letter path" "recursive rm" Bash \
+  "$(bash_cmd "rm -rf 'C:/Users/someone/project/build'")"
+allows "recursive rm on a relative path" Bash \
+  "$(bash_cmd 'rm -rf build/tmp')"
 
 echo "--- overlay: ~/.claude/judge-rules.json customizes the shipped ruleset --"
 
@@ -857,8 +867,8 @@ allows "listing a drive recursively" PowerShell \
   "$(ps_cmd 'Get-ChildItem -Recurse C:\src')"
 allows "rm -r on a relative path next to an unrelated home path" Bash \
   "$(bash_cmd 'rm -r build && ls ~/x')"
-allows "docker run --rm is not rm" Bash \
-  "$(bash_cmd 'docker run --rm -r C:/x alpine true')"
+allows "docker run --rm with a drive mount is not rm" Bash \
+  "$(bash_cmd 'docker run --rm -v C:/x:/data alpine true')"
 
 echo "--- the prefilter decides nothing: it may only skip work --------------"
 

@@ -10,7 +10,7 @@
       "id": "fs.rm-recursive",
       "_category": "fs",
       "tool": "Bash",
-      "pattern": "rm\\s+-[a-zA-Z]*[rR][a-zA-Z]*\\s+(/|~|\\$HOME)",
+      "pattern": "rm\\s+-[a-zA-Z]*[rR][a-zA-Z]*\\s+(/|~|\\$HOME|(\\\\\"|[\"'])?[A-Za-z]:[\\\\/])",
       "class": "deny",
       "reason": "recursive rm on an absolute or home path"
     },
