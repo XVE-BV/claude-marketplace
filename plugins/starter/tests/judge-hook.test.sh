@@ -811,6 +811,55 @@ allows "a command that is not a string is not a shell call" mcp__some_server__th
 allows "a tool no rule names, whatever its input says" Read \
   '{"file_path":"/tmp/notes-about-sudo-reboot.md"}'
 
+echo "--- PowerShell's own verbs: Remove-Item -Recurse, power, format --------"
+
+# The shipped patterns were written for POSIX commands. Judging PowerShell
+# calls did not by itself cover what PowerShell deletes and powers off with.
+ps_cmd() { # <command> [description]
+  jq -nc --arg c "$1" --arg d "${2:-}" '{command:$c} + (if $d == "" then {} else {description:$d} end)'
+}
+
+denies "Remove-Item -Recurse on a drive path" "Remove-Item" PowerShell \
+  "$(ps_cmd 'Remove-Item -Recurse -Force C:\Users\x\proj')"
+denies "the rm alias with -r -fo" "Remove-Item" PowerShell \
+  "$(ps_cmd 'rm -r -fo C:\Users\x\proj')"
+# Path first, quoted, and a folder whose name starts with r: in the JSON text
+# that reads `\\r`, which must not be taken for a line break.
+denies "path before the flag, quoted" "Remove-Item" PowerShell \
+  "$(ps_cmd 'Remove-Item "C:\repos\old one" -Recurse -Force')"
+denies "-LiteralPath under an env: path" "Remove-Item" PowerShell \
+  "$(ps_cmd 'Remove-Item -LiteralPath $env:TEMP\build -Recurse')"
+denies "a home path" "Remove-Item" PowerShell \
+  "$(ps_cmd 'Remove-Item -Recurse ~\Documents\old')"
+denies "Remove-Item -Recurse through powershell -Command in Bash" "Remove-Item" Bash \
+  "$(bash_cmd 'powershell -NoProfile -Command "Remove-Item -Recurse -Force C:\Users\x\proj"')"
+denies "Remove-Item -Recurse through a skyline run of pwsh" "Remove-Item" mcp__plugin_skyline-claude_skyline__run \
+  '{"argv":["pwsh","-NoProfile","-Command","Remove-Item C:\\x\\y -Recurse"]}'
+denies "Restart-Computer" "power" PowerShell "$(ps_cmd 'Restart-Computer -Force')"
+denies "Stop-Computer" "power" PowerShell "$(ps_cmd 'Stop-Computer')"
+denies "restart-computer in lower case" "power" PowerShell "$(ps_cmd 'restart-computer')"
+denies "Restart-Computer through pwsh -c in Bash" "power" Bash "$(bash_cmd 'pwsh -c "Restart-Computer"')"
+denies "Format-Volume" "Format-Volume" PowerShell "$(ps_cmd 'Format-Volume -DriveLetter D')"
+
+# The ALLOW half. A relative path is routine cleanup, as `rm -rf build` is.
+allows "Remove-Item -Recurse on a relative path" PowerShell \
+  "$(ps_cmd 'Remove-Item -Recurse -Force .\node_modules')"
+allows "Remove-Item on one file by absolute path" PowerShell \
+  "$(ps_cmd 'Remove-Item -Force C:\Users\x\proj\tmp.txt')"
+allows "a -Recurse that belongs to the next line" PowerShell \
+  "$(ps_cmd 'Remove-Item -Force C:\tmp\a.zip
+Get-ChildItem -Recurse C:\src')"
+allows "a -Recurse that belongs to the next statement" PowerShell \
+  "$(ps_cmd 'Remove-Item -Force .\a.txt; Get-ChildItem -Recurse C:\src')"
+allows "an absolute path in the description only" PowerShell \
+  "$(ps_cmd 'Remove-Item -Recurse .\build' 'Clean the C:\proj build output')"
+allows "listing a drive recursively" PowerShell \
+  "$(ps_cmd 'Get-ChildItem -Recurse C:\src')"
+allows "rm -r on a relative path next to an unrelated home path" Bash \
+  "$(bash_cmd 'rm -r build && ls ~/x')"
+allows "docker run --rm is not rm" Bash \
+  "$(bash_cmd 'docker run --rm -r C:/x alpine true')"
+
 echo "--- the prefilter decides nothing: it may only skip work --------------"
 
 # One grep over every pattern runs before the per-rule loop, and the loop then
