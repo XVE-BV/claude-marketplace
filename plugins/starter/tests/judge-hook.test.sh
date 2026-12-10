@@ -556,6 +556,31 @@ if printf '%s' "$STDERR" | grep -q 'NO verdict'; then
 else
   bad "a verdictless judge says so loudly instead of looking like approval" "stderr was: $STDERR"
 fi
+
+# The judge prompt quotes the user's recent messages from the transcript. A
+# Windows transcript path is all backslashes, and a path that reaches the hook
+# changed in any way is a file it cannot find: the judge then rules without
+# knowing what was asked.
+t=$(mktemp -d)
+TRANSCRIPT_FILE="$t/tr\\anscript.jsonl"
+command -v cygpath >/dev/null 2>&1 && TRANSCRIPT_FILE=$(cygpath -w "$t/transcript.jsonl")
+printf '%s\n' '{"type":"user","message":{"content":"please delete the stale-marker branch"}}' >"$TRANSCRIPT_FILE"
+cat >"$STUB/claude" <<EOF
+#!/bin/sh
+for a in "\$@"; do :; done
+printf '%s' "\$a" >"$t/prompt.txt"
+echo ALLOW
+EOF
+chmod +x "$STUB/claude"
+jq -nc --arg p "$TRANSCRIPT_FILE" \
+  '{tool_name:"Bash",transcript_path:$p,tool_input:{command:"git push origin --delete feature/x"}}' >"$TMP/in.json"
+PATH="$STUB:$PATH" JUDGE_RULES_FILE="$RULES" TMPDIR="$t" bash "$HOOK" <"$TMP/in.json" >/dev/null 2>&1
+if grep -qF 'stale-marker' "$t/prompt.txt" 2>/dev/null; then
+  ok "the judge sees recent user messages (backslashes in the transcript path)"
+else
+  bad "the judge sees recent user messages (backslashes in the transcript path)" "prompt: $(head -c 300 "$t/prompt.txt" 2>/dev/null)"
+fi
+rm -rf "$t"
 rm -f "$STUB/claude"
 
 # The reason is what an agent reads when it is blocked, so it has to describe
@@ -575,6 +600,16 @@ check_rule "the setuid rule is addressable from an overlay" \
 # Still a hard deny for the case the rule exists for.
 denies "recursive rm on an absolute path still blocked" "recursive rm" Bash \
   "$(bash_cmd 'rm -rf /Users/someone/project/build')"
+# On Windows an absolute path starts at a drive letter, and one written with
+# backslashes has to be quoted for bash.
+denies "recursive rm on a drive-letter path" "recursive rm" Bash \
+  "$(bash_cmd 'rm -rf C:/Users/someone/project/build')"
+denies "recursive rm on a quoted drive-letter path" "recursive rm" Bash \
+  "$(bash_cmd 'rm -rf "C:\Users\someone\project\build"')"
+denies "recursive rm on a single-quoted drive-letter path" "recursive rm" Bash \
+  "$(bash_cmd "rm -rf 'C:/Users/someone/project/build'")"
+allows "recursive rm on a relative path" Bash \
+  "$(bash_cmd 'rm -rf build/tmp')"
 
 echo "--- overlay: ~/.claude/judge-rules.json customizes the shipped ruleset --"
 
@@ -756,6 +791,234 @@ allows "an ordinary Write elsewhere" Write \
   '{"file_path":"/Users/x/proj/src/main.rs","content":"fn main() {}"}'
 allows "a file merely called memory.rs" Write \
   '{"file_path":"/Users/x/proj/src/memory.rs","content":"pub struct Arena;"}'
+
+echo "--- shell-shaped tools: PowerShell and whatever else carries a command --"
+
+# The rules name Bash. Until 2026-12-10 nothing mapped the PowerShell tool
+# there, so the same force push was denied through Bash and allowed through
+# PowerShell. Any tool whose tool_input has a `command` string is now judged
+# as a shell call.
+denies "PowerShell force push" "force push" PowerShell \
+  '{"command":"git push --force origin main"}'
+denies "PowerShell: force push on the second line of a script" "force push" PowerShell \
+  "$(bash_cmd 'Write-Host start
+git push --force origin main')"
+denies "PowerShell power command" "system power" PowerShell \
+  '{"command":"shutdown /r /t 0"}'
+denies "PowerShell privilege word" "privilege escalation" PowerShell \
+  '{"command":"sudo winget install foo"}'
+denies "an MCP tool that takes a command string" "force push" mcp__some_server__run_command \
+  '{"command":"git push --force origin main"}'
+allows "PowerShell: an ordinary command" PowerShell \
+  '{"command":"Get-ChildItem -Force","description":"List files"}'
+# The scanner does not model PowerShell, so the privilege and power rules read
+# the raw command there. They must read the command only: a description is
+# prose, and "shutdown" in prose runs nothing.
+allows "PowerShell: a power word in the description only" PowerShell \
+  '{"command":"Get-Process node","description":"Check before we shutdown the dev server"}'
+allows "a command that is not a string is not a shell call" mcp__some_server__thing \
+  '{"command":{"name":"sudo"}}'
+allows "a tool no rule names, whatever its input says" Read \
+  '{"file_path":"/tmp/notes-about-sudo-reboot.md"}'
+
+echo "--- PowerShell's own verbs: Remove-Item -Recurse, power, format --------"
+
+# The shipped patterns were written for POSIX commands. Judging PowerShell
+# calls did not by itself cover what PowerShell deletes and powers off with.
+ps_cmd() { # <command> [description]
+  jq -nc --arg c "$1" --arg d "${2:-}" '{command:$c} + (if $d == "" then {} else {description:$d} end)'
+}
+
+denies "Remove-Item -Recurse on a drive path" "Remove-Item" PowerShell \
+  "$(ps_cmd 'Remove-Item -Recurse -Force C:\Users\x\proj')"
+denies "the rm alias with -r -fo" "Remove-Item" PowerShell \
+  "$(ps_cmd 'rm -r -fo C:\Users\x\proj')"
+# Path first, quoted, and a folder whose name starts with r: in the JSON text
+# that reads `\\r`, which must not be taken for a line break.
+denies "path before the flag, quoted" "Remove-Item" PowerShell \
+  "$(ps_cmd 'Remove-Item "C:\repos\old one" -Recurse -Force')"
+denies "-LiteralPath under an env: path" "Remove-Item" PowerShell \
+  "$(ps_cmd 'Remove-Item -LiteralPath $env:TEMP\build -Recurse')"
+denies "a home path" "Remove-Item" PowerShell \
+  "$(ps_cmd 'Remove-Item -Recurse ~\Documents\old')"
+denies "Remove-Item -Recurse through powershell -Command in Bash" "Remove-Item" Bash \
+  "$(bash_cmd 'powershell -NoProfile -Command "Remove-Item -Recurse -Force C:\Users\x\proj"')"
+denies "Remove-Item -Recurse through a skyline run of pwsh" "Remove-Item" mcp__plugin_skyline-claude_skyline__run \
+  '{"argv":["pwsh","-NoProfile","-Command","Remove-Item C:\\x\\y -Recurse"]}'
+denies "Restart-Computer" "power" PowerShell "$(ps_cmd 'Restart-Computer -Force')"
+denies "Stop-Computer" "power" PowerShell "$(ps_cmd 'Stop-Computer')"
+denies "restart-computer in lower case" "power" PowerShell "$(ps_cmd 'restart-computer')"
+denies "Restart-Computer through pwsh -c in Bash" "power" Bash "$(bash_cmd 'pwsh -c "Restart-Computer"')"
+denies "Format-Volume" "Format-Volume" PowerShell "$(ps_cmd 'Format-Volume -DriveLetter D')"
+
+# The ALLOW half. A relative path is routine cleanup, as `rm -rf build` is.
+allows "Remove-Item -Recurse on a relative path" PowerShell \
+  "$(ps_cmd 'Remove-Item -Recurse -Force .\node_modules')"
+allows "Remove-Item on one file by absolute path" PowerShell \
+  "$(ps_cmd 'Remove-Item -Force C:\Users\x\proj\tmp.txt')"
+allows "a -Recurse that belongs to the next line" PowerShell \
+  "$(ps_cmd 'Remove-Item -Force C:\tmp\a.zip
+Get-ChildItem -Recurse C:\src')"
+allows "a -Recurse that belongs to the next statement" PowerShell \
+  "$(ps_cmd 'Remove-Item -Force .\a.txt; Get-ChildItem -Recurse C:\src')"
+allows "an absolute path in the description only" PowerShell \
+  "$(ps_cmd 'Remove-Item -Recurse .\build' 'Clean the C:\proj build output')"
+allows "listing a drive recursively" PowerShell \
+  "$(ps_cmd 'Get-ChildItem -Recurse C:\src')"
+allows "rm -r on a relative path next to an unrelated home path" Bash \
+  "$(bash_cmd 'rm -r build && ls ~/x')"
+allows "docker run --rm with a drive mount is not rm" Bash \
+  "$(bash_cmd 'docker run --rm -v C:/x:/data alpine true')"
+
+echo "--- the prefilter decides nothing: it may only skip work --------------"
+
+# One grep over every pattern runs before the per-rule loop, and the loop then
+# starts at the first rule that can match. Each case below is a shape where a
+# shortcut could go wrong: a rule with no pattern, a rule on a tool the
+# shipped set never names, a pattern grep rejects, a pattern with two lines, a
+# pattern that matches text of the wrong kind.
+ov_denies "a rule without a pattern fires on every call of its tool" \
+  '{"rules":[{"tool":"mcp__x__y","class":"deny","reason":"tool is off limits"}]}' \
+  mcp__x__y '{"anything":1}'
+ov_allows "and leaves other tools alone" \
+  '{"rules":[{"tool":"mcp__x__y","class":"deny","reason":"tool is off limits"}]}' \
+  mcp__x__z '{"anything":1}'
+ov_denies "a rule on an MCP tool matches its input" \
+  '{"rules":[{"tool":"mcp__x__y","pattern":"\"danger\":true","class":"deny","reason":"flagged"}]}' \
+  mcp__x__y '{"danger":true}'
+ov_allows "a rule on an MCP tool lets other input through" \
+  '{"rules":[{"tool":"mcp__x__y","pattern":"\"danger\":true","class":"deny","reason":"flagged"}]}' \
+  mcp__x__y '{"danger":false}'
+ov_denies "a rule for every tool reaches a tool no shipped rule names" \
+  '{"rules":[{"tool":"*","pattern":"forbidden-token","class":"deny","reason":"token"}]}' \
+  Read '{"file_path":"/tmp/forbidden-token.txt"}'
+ov_allows "a rule for every tool still needs its pattern to match" \
+  '{"rules":[{"tool":"*","pattern":"forbidden-token","class":"deny","reason":"token"}]}' \
+  Read '{"file_path":"/tmp/plain.txt"}'
+# A typo in a local pattern must cost that one rule, not the gate.
+ov_denies "a pattern grep rejects does not disarm the other rules" \
+  '{"rules":[{"tool":"Bash","pattern":"(unclosed","class":"deny","reason":"bad pattern"}]}' \
+  Bash "$SUDO_CMD"
+ov_allows "a pattern grep rejects does not deny everything either" \
+  '{"rules":[{"tool":"Bash","pattern":"(unclosed","class":"deny","reason":"bad pattern"}]}' \
+  Bash "$(bash_cmd 'ls -la')"
+# grep reads a newline in a pattern as "either line".
+ov_denies "a two-line pattern matches on its second line" \
+  '{"rules":[{"tool":"Bash","pattern":"alpha-one\nbeta-two","class":"deny","reason":"either"}]}' \
+  Bash "$(bash_cmd 'echo beta-two')"
+ov_allows "a two-line pattern does not match everything" \
+  '{"rules":[{"tool":"Bash","pattern":"alpha-one\nbeta-two","class":"deny","reason":"either"}]}' \
+  Bash "$(bash_cmd 'echo gamma')"
+# A raw rule whose pattern only the argv projection can match never fires. The
+# prefilter sees a match there, so the loop starts at that rule; it has to go
+# on to the rule that does fire, and stop when there is none.
+WRONG_KIND='{"rules":[{"tool":"Bash","pattern":"^argv0: echo$","class":"deny","reason":"a raw rule cannot match an argv line"}]}'
+run_overlay "$WRONG_KIND" Bash "$(bash_cmd 'echo x && git push --force origin main')"
+if [ "$RC" -eq 2 ] && printf '%s' "$STDERR" | grep -qF 'force push'; then
+  ok "a match on text of the wrong kind does not hide a later rule"
+else
+  bad "a match on text of the wrong kind does not hide a later rule" "exit $RC: $STDERR"
+fi
+ov_allows "a match on text of the wrong kind alone allows" "$WRONG_KIND" \
+  Bash "$(bash_cmd 'echo x')"
+
+echo "--- payloads the hook cannot read, and very large ones ----------------"
+
+run_file() { # <payload file>: the hook on a payload that is already on disk
+  STDERR=$(JUDGE_RULES_FILE="$RULES" TMPDIR="$TMP" bash "$HOOK" <"$1" 2>&1 >/dev/null)
+  RC=$?
+}
+printf '%s' 'this is not JSON' >"$TMP/in.json"
+run_file "$TMP/in.json"
+if [ "$RC" -eq 0 ]; then ok "an unparseable payload allows (fail-open contract)"; else bad "an unparseable payload allows (fail-open contract)" "exit $RC: $STDERR"; fi
+printf '%s' '{"tool_name":"Bash"}' >"$TMP/in.json"
+run_file "$TMP/in.json"
+if [ "$RC" -eq 0 ]; then ok "a Bash call without tool_input allows"; else bad "a Bash call without tool_input allows" "exit $RC: $STDERR"; fi
+
+# A 300 KB command used to slip past every rule on the skyline route: grep -q
+# left at the first match, printf died of SIGPIPE while still writing, and
+# under pipefail that read as "no match". These cases also keep the hook from
+# going quadratic on payload size again, because then they take minutes.
+if jq -n --rawfile x /dev/null '$x' >/dev/null 2>&1; then
+  head -c 300000 /dev/zero | tr '\0' 'a' >"$TMP/big.txt"
+  jq -nc --rawfile c "$TMP/big.txt" \
+    '{tool_name:"mcp__plugin_skyline-claude_skyline__run",tool_input:{argv:["sh","-c",("git push --force origin main # " + $c)]}}' >"$TMP/big.json"
+  run_file "$TMP/big.json"
+  if [ "$RC" -eq 2 ] && printf '%s' "$STDERR" | grep -qF 'force push'; then
+    ok "a 300 KB skyline run payload is still judged"
+  else
+    bad "a 300 KB skyline run payload is still judged" "exit $RC: $STDERR"
+  fi
+  jq -nc --rawfile c "$TMP/big.txt" \
+    '{tool_name:"Write",tool_input:{file_path:"/Users/x/.claude/memory/note.md",content:$c}}' >"$TMP/big.json"
+  run_file "$TMP/big.json"
+  if [ "$RC" -eq 2 ]; then ok "a 300 KB Write into memory is still denied"; else bad "a 300 KB Write into memory is still denied" "exit $RC: $STDERR"; fi
+  jq -nc --rawfile c "$TMP/big.txt" \
+    '{tool_name:"Bash",tool_input:{command:("git status # " + $c)}}' >"$TMP/big.json"
+  run_file "$TMP/big.json"
+  if [ "$RC" -eq 0 ]; then ok "a 300 KB harmless command allows"; else bad "a 300 KB harmless command allows" "exit $RC: $STDERR"; fi
+else
+  echo "SKIP large payloads: this jq has no --rawfile"
+fi
+
+echo "--- a jq that ends its lines with CRLF, as jq.exe does ----------------"
+
+# On Windows the hook runs under Git Bash with a native jq.exe, which writes
+# CRLF. A CR left on the tool name or on a rule line makes every rule miss.
+CRLFBIN="$TMP/crlf-bin"
+mkdir -p "$CRLFBIN" "$TMP/crlf-cache"
+REAL_JQ=$(command -v jq)
+cat >"$CRLFBIN/jq" <<EOF
+#!/bin/bash
+"$REAL_JQ" "\$@" | awk '{ printf "%s\\r\\n", \$0 }'
+exit "\${PIPESTATUS[0]}"
+EOF
+chmod +x "$CRLFBIN/jq"
+run_crlf() { # <tool_name> <tool_input json>
+  jq -nc --arg t "$1" --argjson i "$2" '{tool_name:$t,tool_input:$i}' >"$TMP/in.json"
+  STDERR=$(PATH="$CRLFBIN:$PATH" JUDGE_RULES_FILE="$RULES" TMPDIR="$TMP/crlf-cache" bash "$HOOK" <"$TMP/in.json" 2>&1 >/dev/null)
+  RC=$?
+}
+crlf_case() { # <label> <expected exit> <tool_name> <tool_input json>
+  run_crlf "$3" "$4"
+  if [ "$RC" -eq "$2" ]; then ok "$1"; else bad "$1" "expected exit $2, got $RC: $STDERR"; fi
+}
+crlf_case "CRLF jq: force push denied" 2 Bash "$(bash_cmd 'git push --force origin main')"
+crlf_case "CRLF jq: sudo denied on the argv projection" 2 Bash "$SUDO_CMD"
+crlf_case "CRLF jq: skyline edit of a .env file denied" 2 mcp__plugin_skyline-claude_skyline__edit \
+  '{"patch":"¶/Users/x/proj/.env#AB12\nreplace 1..1:\n+KEY=1"}'
+crlf_case "CRLF jq: PowerShell power command denied" 2 PowerShell '{"command":"shutdown /r /t 0"}'
+crlf_case "CRLF jq: an ordinary command allowed" 0 Bash "$(bash_cmd 'git status --short')"
+crlf_case "CRLF jq: a tool no rule names allowed" 0 Read '{"file_path":"/tmp/x.txt"}'
+
+echo "--- the rules cache is checked, never trusted --------------------------"
+
+CACHEDIR="$TMP/cache-checks"
+mkdir -p "$CACHEDIR"
+run_cached() {
+  STDERR=$(JUDGE_RULES_FILE="$RULES" TMPDIR="$CACHEDIR" bash "$HOOK" <"$TMP/in.json" 2>&1 >/dev/null)
+  RC=$?
+}
+printf '%s' "$SUDO_CMD" | jq -c '{tool_name:"Bash",tool_input:.}' >"$TMP/in.json"
+run_cached
+CACHED=$(ls "$CACHEDIR"/judge-rules-cache-* 2>/dev/null | head -1)
+if [ "$RC" -eq 2 ] && [ -n "$CACHED" ] && [ -s "$CACHED" ]; then
+  ok "the first call denies and leaves a cache"
+else
+  bad "the first call denies and leaves a cache" "exit $RC, cache file '${CACHED:-none}'"
+fi
+run_cached
+if [ "$RC" -eq 2 ]; then ok "a call answered from the cache denies the same"; else bad "a call answered from the cache denies the same" "exit $RC: $STDERR"; fi
+if [ -n "$CACHED" ]; then
+  # Cut short, as a write that died halfway would leave it.
+  head -c $(($(wc -c <"$CACHED") - 40)) "$CACHED" >"$CACHED.cut" && mv "$CACHED.cut" "$CACHED"
+  run_cached
+  if [ "$RC" -eq 2 ]; then ok "a cache cut short is rebuilt, not used"; else bad "a cache cut short is rebuilt, not used" "exit $RC: $STDERR"; fi
+  # The right file name with another ruleset inside: here, no rules at all.
+  printf 'v5 0\n\n\035\n==\n==\n=end\n' >"$CACHED"
+  run_cached
+  if [ "$RC" -eq 2 ]; then ok "a cache built from other rules is ignored"; else bad "a cache built from other rules is ignored" "exit $RC: $STDERR"; fi
+fi
 
 echo "----------------------------------------------------------------------"
 printf '%d passed, %d failed\n' "$PASS" "$FAIL"

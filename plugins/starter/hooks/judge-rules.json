@@ -1,5 +1,5 @@
 {
-  "_comment": "Copy to ~/.claude/judge-rules.json and customize. Rules evaluate in declaration order; first match wins. Three classes: 'deny' blocks (exit 2); 'allow' short-circuits to allow (use for allowlist patterns above broader denies); 'escalate' spawns `claude -p` with judge_prompt (the hook appends the last few user messages from the transcript, so prompts that reference user intent are decidable) and parses the first word of the response (ALLOW or BLOCK). 'pattern' is a POSIX extended regex matched against the tool_input JSON plus the hook's normalization lines: rules with tool 'Bash' also bind *skyline_run (match text gains one 'cmd: <argv joined>' line per command), 'Write' also binds *skyline_create and 'Edit' also binds *skyline_edit (match text gains \"file_path\":\"<path>\" lines), so skyline routing cannot bypass a rule. Patterns are case-sensitive. Portable across GNU grep and BSD grep — avoid \\s inside [], use [[:space:]]; avoid [^\\n], use .* (which already excludes newlines). The '_category' field is an inline label, ignored by the hook.",
+  "_comment": "Copy to ~/.claude/judge-rules.json and customize. Rules evaluate in declaration order; first match wins. Three classes: 'deny' blocks (exit 2); 'allow' short-circuits to allow (use for allowlist patterns above broader denies); 'escalate' spawns `claude -p` with judge_prompt (the hook appends the last few user messages from the transcript, so prompts that reference user intent are decidable) and parses the first word of the response (ALLOW or BLOCK). 'pattern' is a POSIX extended regex matched against the tool_input JSON plus the hook's normalization lines: rules with tool 'Bash' also bind *skyline_run (match text gains one 'cmd: <argv joined>' line per command) and every other tool whose input carries a 'command' string, PowerShell included (one 'cmd: <line>' line per line of the command), 'Write' also binds *skyline_create and 'Edit' also binds *skyline_edit (match text gains \"file_path\":\"<path>\" lines), so skyline routing cannot bypass a rule. Patterns are case-sensitive. Portable across GNU grep and BSD grep — avoid \\s inside [], use [[:space:]]; avoid [^\\n], use .* (which already excludes newlines). The '_category' field is an inline label, ignored by the hook.",
   "_categories": "fs | net | privilege | git-destructive | git-review | github | secrets | db | cloud | deps | system | memory",
   "_overlay": "This file is the COMPLETE ruleset and ships with the plugin, so new rules and new schema fields arrive on plugin update. Do NOT edit it to customize: local changes belong in ~/.claude/judge-rules.json, which is an OVERLAY and is empty by default. The overlay takes four optional keys. \"rules\" is a list of extra rules in this same shape, evaluated BEFORE the shipped ones (first match wins, so a local allow can sit above a shipped deny). \"only\" is a list of ids or _category values to keep, dropping every shipped rule it does not name. \"disable\" is a list of ids or _category values to drop, applied after \"only\" so the two compose. \"override\" is a map of rule id to a partial rule, shallow-merged over that shipped rule IN PLACE: use it to change a pattern, class, reason or match scope while keeping the rule where it is. Position matters, because first match wins and overlay \"rules\" are prepended, so disable-plus-add promotes a replacement above every shipped rule while \"override\" does not. disable beats override for the same id. Every shipped rule carries a stable \"id\" for exactly this. An absent, empty, or malformed overlay leaves the shipped ruleset fully active, so a typo in a local file can never silently disarm the gate. Set $JUDGE_RULES_FILE to pin one exact ruleset and skip the overlay entirely.",
   "_match_scopes": "Optional per-rule 'match' field selects WHAT the pattern is tested against. 'raw' (default, and the behaviour of every rule without the field) matches the whole tool_input JSON. 'argv0' matches the hook's invoked-program projection: one 'argv0: <program basename>' line per pipeline stage, with wrappers (env, nice, timeout, xargs, ...) stripped and their flag values consumed, sudo/doas/su emitted and stepped past, and `sh -c` / `su -c` / eval / backtick payloads rescanned. One projection line is synthetic rather than a program basename: 'argv0: setuid-mode', published when a chmod or install stage carries a setuid or setgid mode, because that fact lives in an argument that no rule about a program name could ever see. When the tokenizer cannot fully understand a construct it marks the command uncertain and argv0 rules fall back to a raw word-boundary match (fail-closed: never weaker than pre-argv0 on exotic shapes). Use 'argv0' for rules about a program BEING RUN, so that merely naming it in an argument, a path, a JSON payload, or a heredoc does not trigger them. Use 'raw' when the rule needs arguments or flags (git push --force, dd of=/dev/disk, SQL text).",
@@ -10,9 +10,18 @@
       "id": "fs.rm-recursive",
       "_category": "fs",
       "tool": "Bash",
-      "pattern": "rm\\s+-[a-zA-Z]*[rR][a-zA-Z]*\\s+(/|~|\\$HOME)",
+      "pattern": "rm\\s+-[a-zA-Z]*[rR][a-zA-Z]*\\s+(/|~|\\$HOME|(\\\\\"|[\"'])?[A-Za-z]:[\\\\/])",
       "class": "deny",
       "reason": "recursive rm on an absolute or home path"
+    },
+    {
+      "id": "fs.ps-remove-recursive",
+      "_category": "fs",
+      "tool": "Bash",
+      "pattern": "(^|[^A-Za-z0-9_-])([Rr]emove-[Ii]tem|rm|rmdir|rd|ri|del|erase)[[:space:]]((([^|;&}\"\\\\]|\\\\[^nr])*[[:space:]])?-[Rr]([Ee][A-Za-z]*)?([[:space:]\"':,)\\\\]|$)(([^|;&}\"\\\\]|\\\\[^nr])*([[:space:]\"']|\\\\\"))?(/|~|\\$(HOME|home|env:|Env:|ENV:)|[A-Za-z]:(\\\\\\\\|\\\\|/))|(([^|;&}\"\\\\]|\\\\[^nr])*([[:space:]\"']|\\\\\"))?(/|~|\\$(HOME|home|env:|Env:|ENV:)|[A-Za-z]:(\\\\\\\\|\\\\|/))([^|;&}\"\\\\]|\\\\[^nr])*[[:space:]]-[Rr]([Ee][A-Za-z]*)?([[:space:]\"':,)\\\\]|$))",
+      "class": "deny",
+      "reason": "Remove-Item -Recurse on an absolute or home path",
+      "_note": "fs.rm-recursive for PowerShell. Reads: Remove-Item or one of its aliases (rm, rmdir, rd, ri, del, erase), then in either order a -Recurse flag (any prefix, down to -r) and a path that starts at a drive letter, /, ~, $HOME or $env:, all inside one statement. The filler between the parts stops at | ; & } and, in the JSON text, at an unescaped quote and at a \\n or \\r escape. So a -Recurse on the next line of a script does not count, and neither does a path that only the description mentions. Relative paths (.\\build, node_modules) pass, as `rm -rf build` does."
     },
     {
       "id": "fs.dd-block-device",
@@ -29,6 +38,14 @@
       "pattern": "\\bmkfs(\\.|\\s)",
       "class": "deny",
       "reason": "filesystem format (mkfs.*)"
+    },
+    {
+      "id": "fs.ps-format-volume",
+      "_category": "fs",
+      "tool": "Bash",
+      "pattern": "(^|[^A-Za-z0-9_-])[Ff]ormat-[Vv]olume([^A-Za-z0-9_-]|$)",
+      "class": "deny",
+      "reason": "Format-Volume (filesystem format)"
     },
     {
       "id": "fs.chmod-777",
@@ -239,6 +256,14 @@
       "match": "argv0",
       "class": "deny",
       "reason": "system power command"
+    },
+    {
+      "id": "system.ps-power",
+      "_category": "system",
+      "tool": "Bash",
+      "pattern": "(^|[^A-Za-z0-9_-])([Ss]top|[Rr]estart)-[Cc]omputer([^A-Za-z0-9_-]|$)",
+      "class": "deny",
+      "reason": "system power command (Stop-Computer / Restart-Computer)"
     },
     {
       "id": "system.mass-kill",

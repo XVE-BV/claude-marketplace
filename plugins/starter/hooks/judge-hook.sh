@@ -43,8 +43,8 @@
 # call. Deliberately NO `set -e`: grep exits 2 on a bad pattern, and under -e
 # that would propagate as a spurious deny-everything.
 #
-# Perf: rules compile once (one jq pass) into a per-user cache keyed on the
-# rules file mtime; the hot path is one jq + one grep per candidate rule.
+# Perf: rules compile once into a per-user cache keyed on the rules text; a call
+# no rule matches costs one jq, one perl and one grep (see HOT PATH below).
 
 set -uo pipefail
 
@@ -72,71 +72,204 @@ set -uo pipefail
 # active. The fail-open contract below covers infrastructure errors; it does
 # not extend to "your JSON did not parse", because that would let a typo in a
 # local file silently disarm the gate.
-HOOK_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd) || HOOK_DIR=""
+
+# HOT PATH (2026-12-10). Starting a process costs about 1 ms on macOS and
+# Linux and about 100 ms under Git Bash on Windows. This hook used to start
+# roughly a hundred per shell call (base64 and grep once per rule), which took
+# 12 to 14 seconds there. A call no rule matches now starts three: jq to parse
+# the payload, perl to project argv, and one grep over every pattern that
+# could fire (the PREFILTER, further down). Only a prefilter hit reaches the
+# per-rule loop, and the loop then starts at the first rule that can match.
+# Files are read with $(<file) and split in memory for the same reason.
+NL=$'\n'
+TAB=$'\t'
+CR=$'\r'
+RS=$'\x1e'
+GS=$'\x1d'
+HOOK_FILE=${BASH_SOURCE[0]:-$0}
+case "$HOOK_FILE" in
+  */*|*\\*) HOOK_DIR=${HOOK_FILE%[\\/]*} ;;
+  *) HOOK_DIR=. ;;
+esac
+[ -n "$HOOK_DIR" ] || HOOK_DIR=/
 USER_RULES="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/judge-rules.json"
 LLM_TIMEOUT_SECONDS="${JUDGE_LLM_TIMEOUT:-10}"
 LLM_MODEL="${JUDGE_LLM_MODEL:-claude-haiku-4-5-20251001}"
-CACHE_FILE="${TMPDIR:-/tmp}/judge-rules-cache-$(id -u)"
+CACHE_FILE="${TMPDIR:-/tmp}/judge-rules-cache-${UID:-$(id -u)}"
 
-command -v jq >/dev/null 2>&1 || exit 0
+# jq.exe ends every output line with CRLF. Lines read from jq go through
+# chomp, and the slower paths further down call jq through the function below
+# on Windows shells, so the hook needs no jq wrapper on PATH there. A wrapper
+# script named jq costs a second bash per call, so a real jq.exe is preferred
+# when PATH has one.
+JQ=jq
+IS_WINDOWS=0
+case "${OSTYPE:-}" in
+  msys*|cygwin*|win32*)
+    IS_WINDOWS=1
+    type -P jq.exe >/dev/null 2>&1 && JQ=jq.exe
+    jq() { command "$JQ" "$@" | sed 's/\r$//'; return "${PIPESTATUS[0]}"; }
+    ;;
+esac
+type -P "$JQ" >/dev/null 2>&1 || exit 0
 
-OVERLAY_JSON='{}'
+# TEXT HANDLING. Two things bash does slowly decide how this file reads and
+# cuts text:
+# - Under Git Bash the `read` builtin fetches one byte per system call: a line
+#   loop over the 17 KB rules file took 369 ms there, $(<file) takes 3. So
+#   files are read with $(<file), and text is split into lines by word
+#   splitting (split_lines), in memory.
+# - For ${var#pattern}, ${var%pattern} and ${var//pattern/} bash rescans the
+#   string once per position it tries, so one such expansion over a 400 KB
+#   command takes a minute. Whatever can hold the payload is cut by offset,
+#   never by pattern.
+
+# chomp VAR: drop one trailing CR from VAR.
+chomp() {
+  local _v=${!1}
+  case "$_v" in *"$CR") printf -v "$1" '%s' "${_v:0:$((${#_v} - 1))}" ;; esac
+}
+
+# split_lines NAME TEXT: the lines of TEXT into the array NAME. Empty lines
+# are dropped, so nothing that is split this way may depend on one.
+split_lines() {
+  local IFS=$NL
+  set -f
+  eval "$1=(\$2)"
+  set +f
+}
+
+OVERLAY_RAW=''
 if [ -n "${JUDGE_RULES_FILE:-}" ]; then
   BASE_RULES="$JUDGE_RULES_FILE"
 else
   BASE_RULES=""
-  [ -n "$HOOK_DIR" ] && [ -f "$HOOK_DIR/judge-rules.json" ] && BASE_RULES="$HOOK_DIR/judge-rules.json"
-  if [ -f "$USER_RULES" ]; then
-    OVERLAY_JSON=$(cat "$USER_RULES" 2>/dev/null) || OVERLAY_JSON='{}'
-    printf '%s' "$OVERLAY_JSON" | jq -e 'type == "object"' >/dev/null 2>&1 || OVERLAY_JSON='{}'
+  [ -f "$HOOK_DIR/judge-rules.json" ] && BASE_RULES="$HOOK_DIR/judge-rules.json"
+  if [ -f "$USER_RULES" ] && [ -r "$USER_RULES" ]; then
+    { OVERLAY_RAW=$(< "$USER_RULES"); } 2>/dev/null || OVERLAY_RAW=''
   fi
 fi
-[ -n "$BASE_RULES" ] && [ -f "$BASE_RULES" ] || exit 0
+[ -n "$BASE_RULES" ] && [ -f "$BASE_RULES" ] && [ -r "$BASE_RULES" ] || exit 0
 
 b64d() { printf '%s' "$1" | base64 -d 2>/dev/null || printf '%s' "$1" | base64 -D 2>/dev/null; }
 
-INPUT=$(cat)
-PARSED=$(printf '%s' "$INPUT" | jq -r \
-  '[(.tool_name // ""), ((.tool_input // {}) | tojson | @base64), (.transcript_path // "")] | @tsv' 2>/dev/null) || exit 0
-RAW_TOOL=$(printf '%s' "$PARSED" | cut -f1)
-TOOL_INPUT_JSON=$(b64d "$(printf '%s' "$PARSED" | cut -f2)")
-TRANSCRIPT=$(printf '%s' "$PARSED" | cut -f3)
-[ -n "$RAW_TOOL" ] || exit 0
+# One jq call reads the payload from stdin and prints everything the rest of
+# this file needs, one line each, the kind of line in its first character:
+#   line 1  tool name and whether tool_input carries a `command` string, as
+#           TSV, then a tab and the transcript path as it came: @tsv would
+#           double every backslash of a Windows path
+#   line 2  tool_input as JSON
+#   A...    one command for the argv scanner, base64 (see ARGV PROJECTION).
+#           @sh shell-quotes each argv element, so a pre-tokenized skyline run
+#           call and a raw Bash string go through one and the same tokenizer,
+#           and a skyline git_* call is tokenized as the git argv it stands for.
+#   !       the commands could not be listed, so the call is marked uncertain.
+#           That must not fail the whole parse: an unparseable PAYLOAD allows
+#           (the fail-open contract), while a command that cannot be projected
+#           falls back to raw matching (fail-closed).
+#   K G C E S   lines to add to the match text, already in their final form,
+#           for a skyline run, git, create or edit call and for a shell-shaped
+#           tool (see SKYLINE-AWARE TOOL NORMALIZATION above and SHELL-SHAPED
+#           TOOLS below). jq prints all five. Which one applies is decided
+#           below, from the tool name, in one place.
+# `block` does what $(...) did to the text these lines were once built from:
+# it drops the empty lines at the end. The pilcrow of a skyline patch header
+# is written \u00b6 so the program stays ASCII on its way to a native jq.exe.
+PARSED=$(command "$JQ" -r '
+  def rt: until(length == 0 or .[-1] != ""; .[:-1]);
+  def block: (map(. + "\n") | add // "") | split("\n") | rt;
+  .tool_input as $ti
+  | (([(.tool_name // ""),
+       ($ti | if type == "object" then (.command | type) == "string" else false end)] | @tsv)
+     + "\t" + ((.transcript_path // "") | tostring | split("\n") | .[0] // "")),
+    ($ti | tojson),
+    (try ($ti // {}
+          | [ (.command? // empty),
+              ((.argv? // []) | select(length > 0) | @sh),
+              ((.argv_list? // [])[] | @sh),
+              (if (.subcommand? | type) == "string" then (["git", .subcommand] + (.args? // [])) | @sh else empty end) ]
+          | .[] | "A" + (tostring | @base64))
+     catch "!"),
+    (try ($ti | [ ((.argv // []) | join(" ")), ((.argv_list // [])[] | join(" ")) ]
+          | block | .[] | "Kcmd: " + .) catch empty),
+    (try ($ti | [ select(.subcommand) | (["git", .subcommand] + (.args // [])) | join(" ") ]
+          | block | if length == 0 then empty else "Gcmd: " + .[0], (.[1:][] | "G" + .) end) catch empty),
+    (try ($ti | [ .path // empty | if type == "string" then . else tojson end ]
+          | block | if length == 0 then empty
+            else "\"file_path\":\"" + join("\n") + "\"" | split("\n")[] | "C" + . end) catch empty),
+    (try ($ti | [ .patch // empty | strings | split("\n")[] | select(startswith("\u00b6"))
+                  | ltrimstr("\u00b6") | split("#") | select(length > 1) | .[0] ]
+          | block | .[] | "E\"file_path\":\"" + . + "\"") catch empty),
+    (try ($ti | [ .command | strings ] | block | .[] | "Scmd: " + .) catch empty)
+  ' 2>/dev/null) || exit 0
 
 # Tool class + match text (see SKYLINE-AWARE TOOL NORMALIZATION above).
-CLASS_TOOL="$RAW_TOOL"
-MATCH_TEXT="$TOOL_INPUT_JSON"
+#
+# SHELL-SHAPED TOOLS (2026-12-10). The PowerShell tool went unjudged because
+# the rules name Bash and nothing mapped it there: `git push --force` was
+# denied through Bash and allowed through PowerShell. A list of tool names
+# would fail the same way for the next shell tool, so the test is the shape of
+# the payload: any tool not classified by name whose tool_input carries a
+# `command` string is judged as a Bash call, and its match text gains one
+# "cmd: <line>" line per line of that command. The argv scanner models POSIX
+# shell grammar only, so such a call is always marked uncertain: argv0 rules
+# then match the raw text as well, which is never weaker than the projection.
+# For these tools that raw fallback reads the cmd: lines alone. The rest of
+# tool_input is prose (a `description`), and a privilege word in prose is not
+# an invocation.
+RAW_TOOL=''
+CLASS_TOOL=''
+TRANSCRIPT=''
+TOOL_INPUT_JSON=''
+MATCH_EXTRA=''
+MATCH_KIND=-
+ARGV_B64=''
+ARGV_PARSE_FAILED=0
+ARGV_FORCE_UNCERTAIN=0
+split_lines PARSED_LINES "$PARSED"
+PARSED=''
+[ "${#PARSED_LINES[@]}" -ge 2 ] || exit 0
+PARSED_HEAD=${PARSED_LINES[0]}
+TOOL_INPUT_JSON=${PARSED_LINES[1]}
+chomp PARSED_HEAD
+chomp TOOL_INPUT_JSON
+RAW_TOOL=${PARSED_HEAD%%$TAB*}
+PARSED_HEAD=${PARSED_HEAD#*$TAB}
+HAS_COMMAND=${PARSED_HEAD%%$TAB*}
+TRANSCRIPT=${PARSED_HEAD#*$TAB}
+CLASS_TOOL=$RAW_TOOL
 case "$RAW_TOOL" in
   *skyline_run|*skyline__run|*skyline__run_batch|*skyline__run_job)
-    CLASS_TOOL="Bash"
-    CMDS=$(printf '%s' "$TOOL_INPUT_JSON" | jq -r \
-      '((.argv // []) | join(" ")), ((.argv_list // [])[] | join(" "))' 2>/dev/null) || CMDS=""
-    [ -n "$CMDS" ] && MATCH_TEXT="$TOOL_INPUT_JSON
-$(printf '%s\n' "$CMDS" | sed 's/^/cmd: /')"
-    ;;
+    CLASS_TOOL="Bash"; MATCH_KIND=K ;;
   *skyline__git_remote|*skyline__git_commit)
     # {subcommand, args} is a git invocation; the git rules (force push,
     # protected branch, reset --hard) must read it as one.
-    CLASS_TOOL="Bash"
-    CMDS=$(printf '%s' "$TOOL_INPUT_JSON" | jq -r \
-      'select(.subcommand) | (["git", .subcommand] + (.args // [])) | join(" ")' 2>/dev/null) || CMDS=""
-    [ -n "$CMDS" ] && MATCH_TEXT="$TOOL_INPUT_JSON
-cmd: $CMDS"
-    ;;
+    CLASS_TOOL="Bash"; MATCH_KIND=G ;;
   *skyline_create|*skyline__create)
-    CLASS_TOOL="Write"
-    FP=$(printf '%s' "$TOOL_INPUT_JSON" | jq -r '.path // empty' 2>/dev/null) || FP=""
-    [ -n "$FP" ] && MATCH_TEXT="$TOOL_INPUT_JSON
-\"file_path\":\"$FP\""
-    ;;
+    CLASS_TOOL="Write"; MATCH_KIND=C ;;
   *skyline_edit|*skyline__edit)
-    CLASS_TOOL="Edit"
-    FPS=$(printf '%s' "$TOOL_INPUT_JSON" | jq -r '.patch // empty' 2>/dev/null \
-      | sed -n 's/^¶\([^#]*\)#.*/\1/p') || FPS=""
-    [ -n "$FPS" ] && MATCH_TEXT="$TOOL_INPUT_JSON
-$(printf '%s\n' "$FPS" | sed 's/^/"file_path":"/; s/$/"/')"
-    ;;
+    CLASS_TOOL="Edit"; MATCH_KIND=E ;;
+  Bash) ;;
+  *)
+    if [ "$HAS_COMMAND" = "true" ]; then
+      CLASS_TOOL="Bash"; MATCH_KIND=S; ARGV_FORCE_UNCERTAIN=1
+    fi ;;
 esac
+for ((PARSED_I = 2; PARSED_I < ${#PARSED_LINES[@]}; PARSED_I++)); do
+  PARSED_LINE=${PARSED_LINES[PARSED_I]}
+  case "${PARSED_LINE:0:1}" in
+    A) chomp PARSED_LINE; ARGV_B64+=${PARSED_LINE:1}$NL ;;
+    '!') ARGV_PARSE_FAILED=1 ;;
+    "$MATCH_KIND")
+      [ "$IS_WINDOWS" -eq 1 ] && chomp PARSED_LINE
+      MATCH_EXTRA+=$NL${PARSED_LINE:1} ;;
+  esac
+done
+PARSED_LINES=()
+[ -n "$RAW_TOOL" ] && [ -n "$TOOL_INPUT_JSON" ] || exit 0
+MATCH_TEXT=$TOOL_INPUT_JSON$MATCH_EXTRA
+FALLBACK_TEXT=$MATCH_TEXT
+[ "$MATCH_KIND" = S ] && FALLBACK_TEXT=${MATCH_EXTRA:1}
 
 # ARGV PROJECTION (false-positive fix, 2026-07-21; fail-closed, 2026-07-21).
 # A regex over the raw tool_input cannot tell an argument from a program. It
@@ -184,7 +317,12 @@ if [ "$CLASS_TOOL" = "Bash" ]; then
   if ! command -v perl >/dev/null 2>&1; then
     ARGV_UNCERTAIN=1
   else
-  read -r -d '' ARGV_SCAN_PL <<'PERL_EOF'
+  # The scanner below is Perl. bash only skips over it: perl reads it out of
+  # this file itself (`perl -x` starts at the #!perl line and stops at
+  # __END__). Loading it into a variable for `perl -e` cost 100 to 200 ms per
+  # call under Git Bash (see TEXT HANDLING).
+  if false; then : <<'PERL_EOF'
+#!perl
 my $WRAP  = qr/^(env|command|builtin|exec|nice|ionice|nohup|setsid|time|stdbuf|xargs|timeout|gtimeout|watch|script|unbuffer|rlwrap|strace|ltrace|catchsegv|taskset|chrt|prlimit|flock|chronic|softlimit)$/;
 # su and sudoedit joined this list in #25. Both escalate, neither was matched by
 # any pattern in this file, and `su -c reboot`, `su root` and `sudoedit
@@ -585,42 +723,90 @@ while (my $line = <STDIN>) {
 # reword, not a breach, and it is the acceptable direction to be wrong in.
 mark() if $inert_text_priv && $has_exec_stage;
 print "uncertain: 1\n" if $uncertain;
+__END__
 PERL_EOF
-  # @sh shell-quotes each argv element, so a pre-tokenized skyline_run call and
-  # a raw Bash string go through one and the same tokenizer. A skyline git_*
-  # call is tokenized as the git argv it stands for.
-  ARGV_TEXT=$(printf '%s' "$TOOL_INPUT_JSON" | jq -r '
-    [ (.command? // empty),
-      ((.argv? // []) | select(length > 0) | @sh),
-      ((.argv_list? // [])[] | @sh),
-      (if (.subcommand? | type) == "string" then (["git", .subcommand] + (.args? // [])) | @sh else empty end) ]
-    | .[] | tostring | @base64' 2>/dev/null \
-    | perl -e "$ARGV_SCAN_PL" 2>/dev/null) || ARGV_UNCERTAIN=1
-  if printf '%s' "$ARGV_TEXT" | grep -q '^uncertain: 1$'; then
-    ARGV_UNCERTAIN=1
-    ARGV_TEXT=$(printf '%s\n' "$ARGV_TEXT" | grep -v '^uncertain: 1$' || true)
   fi
+  # The payload parse at the top already listed the commands to scan (its A
+  # lines), base64, one per line.
+  [ "$ARGV_PARSE_FAILED" -eq 1 ] && ARGV_UNCERTAIN=1
+  ARGV_OUT=$(perl -x "$HOOK_FILE" 2>/dev/null <<< "$ARGV_B64") || ARGV_UNCERTAIN=1
+  split_lines ARGV_LINES "$ARGV_OUT"
+  for ((ARGV_I = 0; ARGV_I < ${#ARGV_LINES[@]}; ARGV_I++)); do
+    ARGV_LINE=${ARGV_LINES[ARGV_I]}
+    [ "$IS_WINDOWS" -eq 1 ] && chomp ARGV_LINE
+    if [ "$ARGV_LINE" = "uncertain: 1" ]; then ARGV_UNCERTAIN=1; continue; fi
+    ARGV_TEXT+=${ARGV_TEXT:+$NL}$ARGV_LINE
+  done
   fi
 fi
 
-# Compile rules to a cache: tool, class, pattern/reason/judge_prompt (b64),
-# match scope. Fields are joined with "|", NOT a tab: a tab is IFS whitespace,
-# so `read` folds runs of them together and a rule with an empty judge_prompt
+[ "$ARGV_FORCE_UNCERTAIN" -eq 1 ] && ARGV_UNCERTAIN=1
+
+# COMPILED RULES CACHE. One file, replaced atomically so a concurrent hook
+# never reads half of it:
+#   v5 <length of the source text>
+#   <source text: rules path, shipped rules and overlay, verbatim>
+#   <GS>
+#   KIND<TAB>TOOL<TAB>RULE<TAB>PATTERN   prefilter lines (see PREFILTER below)
+#   ==
+#   id|tool|class|...                    one rule per line, read by the loop
+#   ==
+#   RULE<TAB>BASE64<TAB>PATTERN          patterns already decoded, so the loop
+#   =end                                 need not start base64 once per rule
+# RULE is the rule's line number in the rules part, counted from 0.
+# Rule fields are joined with "|", NOT a tab: a tab is IFS whitespace, so
+# `read` folds runs of them together and a rule with an empty judge_prompt
 # would shift every later column left by one. "|" cannot occur in base64, a
 # class, or a match scope, and as non-whitespace IFS it preserves empty fields.
-# The header carries a schema version so a cache written by an older hook is
-# recompiled rather than read back a column short.
-RULES_MTIME=$(stat -f %m "$BASE_RULES" 2>/dev/null || stat -c %Y "$BASE_RULES" 2>/dev/null || echo 0)
-# The overlay is hashed into the key, so editing ~/.claude/judge-rules.json
-# invalidates the cache exactly like touching the shipped file does.
-OVERLAY_SIG=$(printf '%s' "$OVERLAY_JSON" | cksum 2>/dev/null | awk '{print $1 "-" $2}')
-HDR="v4 $RULES_MTIME $OVERLAY_SIG $BASE_RULES"
-RULES_TSV=""
-if [ -f "$CACHE_FILE" ] && [ "$(head -n 1 "$CACHE_FILE" 2>/dev/null)" = "$HDR" ]; then
-  RULES_TSV=$(tail -n +2 "$CACHE_FILE" 2>/dev/null)
-fi
-if [ -z "$RULES_TSV" ]; then
-  # The overlay is applied HERE, once, into the same cached projection: `only`
+# Everything down to <GS> is the cache key. The cache is valid when the file
+# starts with exactly the text this call would put there, which is one string
+# comparison and starts no process, and unlike an mtime it cannot be fooled by
+# a file replaced with an older one. Editing the overlay therefore invalidates
+# the cache exactly like changing the shipped file does. The file name carries
+# the length of the source text, so two rulesets in use at once (two plugin
+# versions during an update, say) each keep a file of their own instead of
+# recompiling on every call. On Linux /tmp is shared, so there the file also
+# has to be our own.
+BASE_TEXT=''
+{ BASE_TEXT=$(< "$BASE_RULES"); } 2>/dev/null || exit 0
+CACHE_SRC="$BASE_RULES$NL$BASE_TEXT$RS$NL$OVERLAY_RAW"
+CACHE_FILE+="-${#CACHE_SRC}"
+CACHE_HEAD="v5 ${#CACHE_SRC}$NL$CACHE_SRC$NL$GS$NL"
+CACHE_LINES=()
+load_cache() {
+  local _t _n
+  [ -f "$CACHE_FILE" ] && [ -r "$CACHE_FILE" ] || return 1
+  [ "$IS_WINDOWS" -eq 1 ] || [ -O "$CACHE_FILE" ] || return 1
+  { _t=$(< "$CACHE_FILE"); } 2>/dev/null || return 1
+  [ "${_t:0:${#CACHE_HEAD}}" = "$CACHE_HEAD" ] || return 1
+  split_lines CACHE_LINES "${_t:${#CACHE_HEAD}}"
+  _n=${#CACHE_LINES[@]}
+  if [ "$_n" -lt 3 ] || [ "${CACHE_LINES[$((_n - 1))]}" != "=end" ]; then
+    CACHE_LINES=()
+    return 1
+  fi
+}
+# pf_add KIND TOOL RULE PATTERN: one prefilter line per pattern line. grep
+# reads a newline inside a pattern as "either side", so each side gets its own
+# line. Two shapes the single prefilter grep cannot stand in for turn it off
+# for that tool (kind X): an empty alternative, which matches every line, and
+# a back-reference, which grep resolves differently across a pattern list.
+pf_add() {
+  local _p
+  while IFS= read -r _p || [ -n "$_p" ]; do
+    case "$_p" in
+      ''|*\\[1-9]*) PF_LINES+="X$TAB$2$TAB$3$TAB$NL" ;;
+      *) PF_LINES+="$1$TAB$2$TAB$3$TAB$_p$NL" ;;
+    esac
+  done <<< "$4"
+}
+# pf_pattern VAR LINE: the pattern of a prefilter line (its fourth field).
+pf_pattern() {
+  local _l=${2#*$TAB}
+  _l=${_l#*$TAB}
+  printf -v "$1" '%s' "${_l#*$TAB}"
+}
+if ! load_cache; then
   # The overlay is applied HERE, once, into the same cached projection: `only`
   # filters the shipped set, `disable` subtracts from what survives, `override`
   # patches the survivors IN PLACE, and local `rules` are prepended so they win
@@ -629,7 +815,16 @@ if [ -z "$RULES_TSV" ]; then
   # POSITION decides precedence against the other shipped rules, and a local
   # rule is prepended, so disable+add silently promotes the replacement above
   # every shipped rule. Patching keeps the rule exactly where it was.
-  RULES_TSV=$(jq -r --argjson ov "$OVERLAY_JSON" '
+  # An overlay that is not a JSON object counts as no overlay (see RULES
+  # RESOLUTION above): the shipped ruleset stays fully active.
+  OVERLAY_JSON='{}'
+  if [ -n "$OVERLAY_RAW" ] && command "$JQ" -e 'type == "object"' >/dev/null 2>&1 <<< "$OVERLAY_RAW"; then
+    OVERLAY_JSON=$OVERLAY_RAW
+  fi
+  # Each rule prints as one \u0002 line. A \u0001 line in front of it carries
+  # the pattern as text next to its base64, for every pattern that fits on one
+  # line; the others are decoded with base64 as before.
+  COMPILED=$(command "$JQ" -r --argjson ov "$OVERLAY_JSON" '
       ($ov.disable // []) as $dis
     | ($ov.only // []) as $only
     | ($ov.override // {}) as $ovr
@@ -641,19 +836,245 @@ if [ -z "$RULES_TSV" ]; then
                  or ($dis | index($r._category)) != null) | not)
         | if ($r.id != null and ($ovr | has($r.id))) then $r + $ovr[$r.id] else $r end ] as $kept
     | (($ov.rules // []) + $kept)[]
-    | [(.id // ""), (.tool // "*"), (.class // "allow"),
-      ((.pattern // "") | @base64), ((.reason // "") | @base64),
-      ((.judge_prompt // "") | @base64), (.match // "raw"),
-      ((.probe // []) | tojson | @base64), (.allow_when // ""),
-      ((.deny_reason // "") | @base64)] | join("|")' \
+    | (try ((.pattern // "")
+            | select(type == "string" and length > 0 and index("\n") == null and index("\r") == null)
+            | "\u0001" + @base64 + "\t" + .)
+       catch empty),
+      ("\u0002" + ([(.id // ""), (.tool // "*"), (.class // "allow"),
+        ((.pattern // "") | @base64), ((.reason // "") | @base64),
+        ((.judge_prompt // "") | @base64), (.match // "raw"),
+        ((.probe // []) | tojson | @base64), (.allow_when // ""),
+        ((.deny_reason // "") | @base64)] | join("|")))' \
     "$BASE_RULES" 2>/dev/null) || exit 0
+  split_lines C_LINES "$COMPILED"
+  PF_LINES=''
+  RULES_TSV=''
+  DEC_LINES=''
+  C_IDX=-1
+  C_B64=''
+  C_PAT=''
+  for ((C_I = 0; C_I < ${#C_LINES[@]}; C_I++)); do
+    C_LINE=${C_LINES[C_I]}
+    chomp C_LINE
+    case "${C_LINE:0:1}" in
+      $'\x01')
+        C_LINE=${C_LINE:1}
+        C_B64=${C_LINE%%$TAB*}
+        C_PAT=${C_LINE#*$TAB}
+        continue ;;
+      $'\x02') C_LINE=${C_LINE:1} ;;
+    esac
+    IFS='|' read -r R_ID R_TOOL R_CLASS R_PAT_B64 R_REASON_B64 R_PROMPT_B64 R_MATCH R_REST <<< "$C_LINE"
+    # A line without a tool is not a rule (the loop below skips those), so it
+    # is not kept and does not get a number.
+    if [ -z "$R_TOOL" ]; then
+      C_B64=''
+      C_PAT=''
+      continue
+    fi
+    C_IDX=$((C_IDX + 1))
+    RULES_TSV+=$C_LINE$NL
+    if [ -z "$R_PAT_B64" ]; then
+      R_PATTERN=''
+    elif [ "$C_B64" = "$R_PAT_B64" ]; then
+      R_PATTERN=$C_PAT
+      DEC_LINES+="$C_IDX$TAB$R_PAT_B64$TAB$R_PATTERN$NL"
+    else
+      R_PATTERN=$(b64d "$R_PAT_B64")
+    fi
+    C_B64=''
+    C_PAT=''
+    if [ "$R_MATCH" = "argv0" ]; then
+      # An argv0 rule with no pattern never fires in the loop: nothing to add.
+      [ -n "$R_PATTERN" ] || continue
+      pf_add A "$R_TOOL" "$C_IDX" "$R_PATTERN"
+      # The loop's raw fallback for an uncertain command, derived here exactly
+      # as the loop derives it. A pattern it cannot derive from fails closed
+      # there, so here it turns the prefilter off for uncertain calls (kind Y).
+      RAW_ALT=$(printf '%s' "$R_PATTERN" \
+        | sed -n 's/^\^\{0,1\}argv0: \(.*\)$/\1/p' \
+        | sed 's/\$$//; s/^(\(.*\))$/\1/')
+      if [ -n "$RAW_ALT" ]; then
+        pf_add U "$R_TOOL" "$C_IDX" "(^|[^a-zA-Z_.])(${RAW_ALT})([^a-zA-Z0-9_-]|\$)"
+      else
+        PF_LINES+="Y$TAB$R_TOOL$TAB$C_IDX$TAB$NL"
+      fi
+    elif [ -n "$R_PATTERN" ]; then
+      pf_add P "$R_TOOL" "$C_IDX" "$R_PATTERN"
+    else
+      # No pattern: the rule fires on every call of its tool.
+      PF_LINES+="X$TAB$R_TOOL$TAB$C_IDX$TAB$NL"
+    fi
+  done
   [ -n "$RULES_TSV" ] || exit 0
-  { printf '%s\n' "$HDR"; printf '%s\n' "$RULES_TSV"; } > "$CACHE_FILE.tmp.$$" 2>/dev/null \
-    && mv -f "$CACHE_FILE.tmp.$$" "$CACHE_FILE" 2>/dev/null || rm -f "$CACHE_FILE.tmp.$$" 2>/dev/null
+  # A pattern grep rejects (a typo in the overlay) would fail the one grep the
+  # prefilter runs, and every call would then take the loop. Such a pattern
+  # can never match in the loop either, so its line is dropped here. Only an
+  # exit status of 2 from a grep that demonstrably works counts as a rejection:
+  # a missing or broken grep must not empty the prefilter, because an empty
+  # prefilter allows everything. With such a grep nothing is cached either.
+  CACHE_OK=0
+  grep -cE -e x >/dev/null 2>&1 <<< ""
+  if [ "$?" -eq 1 ]; then
+    CACHE_OK=1
+    split_lines PF_ALL "$PF_LINES"
+    PF_CHECK=()
+    for ((C_I = 0; C_I < ${#PF_ALL[@]}; C_I++)); do
+      case "${PF_ALL[C_I]}" in
+        [PAU]"$TAB"*) pf_pattern PF_P "${PF_ALL[C_I]}"; PF_CHECK+=(-e "$PF_P") ;;
+      esac
+    done
+    if [ "${#PF_CHECK[@]}" -gt 0 ]; then
+      grep -cE "${PF_CHECK[@]}" >/dev/null 2>&1 <<< ""
+      if [ "$?" -eq 2 ]; then
+        PF_LINES=''
+        for ((C_I = 0; C_I < ${#PF_ALL[@]}; C_I++)); do
+          case "${PF_ALL[C_I]}" in
+            [PAU]"$TAB"*)
+              pf_pattern PF_P "${PF_ALL[C_I]}"
+              grep -cE -e "$PF_P" >/dev/null 2>&1 <<< ""
+              [ "$?" -eq 2 ] && continue ;;
+          esac
+          PF_LINES+=${PF_ALL[C_I]}$NL
+        done
+      fi
+    fi
+  fi
+  CACHE_BODY="$PF_LINES==$NL$RULES_TSV==$NL$DEC_LINES=end"
+  if [ "$CACHE_OK" -eq 1 ]; then
+    { printf '%s%s\n' "$CACHE_HEAD" "$CACHE_BODY"; } 2>/dev/null > "$CACHE_FILE.tmp.$$" \
+      && mv -f "$CACHE_FILE.tmp.$$" "$CACHE_FILE" 2>/dev/null || rm -f "$CACHE_FILE.tmp.$$" 2>/dev/null
+  fi
+  split_lines CACHE_LINES "$CACHE_BODY"
 fi
 
+# PREFILTER. One grep over every pattern that could fire for this tool, run
+# against the same text the loop below greps: the raw match text for P lines,
+# the argv projection for A lines, and for an uncertain command the raw
+# fallback of each argv0 rule (U lines). Same grep, same text, so "no pattern
+# matches" here means no rule in the loop can match, and the call allows
+# without the loop. Every pattern sees every line; that can only add hits, and
+# a hit only runs the loop, which stays the one place a verdict is decided.
+# No applicable line at all means no rule names this tool.
+PF_ARGS=()
+PF_RULE=()
+PF_ALWAYS=0
+PF_ANY=0
+for ((CACHE_I = 0; CACHE_I < ${#CACHE_LINES[@]}; CACHE_I++)); do
+  PF_LINE=${CACHE_LINES[CACHE_I]}
+  [ "$PF_LINE" = "==" ] && break
+  PF_KIND=${PF_LINE%%$TAB*}
+  PF_LINE=${PF_LINE#*$TAB}
+  PF_TOOL=${PF_LINE%%$TAB*}
+  PF_LINE=${PF_LINE#*$TAB}
+  if [ "$PF_TOOL" != "*" ] && [ "$PF_TOOL" != "$RAW_TOOL" ] && [ "$PF_TOOL" != "$CLASS_TOOL" ]; then continue; fi
+  PF_ANY=1
+  case "$PF_KIND" in
+    P|A) ;;
+    U) [ "$ARGV_UNCERTAIN" -eq 1 ] || continue ;;
+    Y) [ "$ARGV_UNCERTAIN" -eq 1 ] && PF_ALWAYS=1; continue ;;
+    *) PF_ALWAYS=1; continue ;;
+  esac
+  PF_RULE+=("${PF_LINE%%$TAB*}")
+  PF_ARGS+=(-e "${PF_LINE#*$TAB}")
+done
+[ "$PF_ANY" -eq 1 ] || exit 0
+
+# pf_count FIRST N: PF_COUNT becomes the number of lines of PF_TEXT that
+# patterns FIRST..FIRST+N-1 match. The answer is read from grep's own output
+# (-c, not -q), so a grep that never ran, or failed on a pattern, leaves
+# something other than a number and is not mistaken for "no match".
+pf_count() {
+  PF_COUNT=$(grep -cE "${PF_ARGS[@]:$(($1 * 2)):$(($2 * 2))}" 2>/dev/null <<< "$PF_TEXT")
+  PF_COUNT=${PF_COUNT%$CR}
+}
+# FIRST CANDIDATE. When something matches, the loop does not have to start one
+# grep per rule on its way to the rule that fires. The patterns are in rule
+# order, so a binary search with the same grep finds the first one that
+# matches in about five runs. Every pattern before it was in a range that
+# counted 0, so the rules before its owner cannot match, and the loop skips
+# them.
+# pf_search FROM: looks at the patterns from number FROM on. Returns 1 when
+# none of them matches. Otherwise FIRST_RULE becomes the rule of the first one
+# that does, and PF_NEXT the first pattern of a later rule. A count that is
+# not a number turns the search off (PF_SEARCH=0) and leaves FIRST_RULE alone,
+# so from there the loop checks every rule itself.
+PF_SEARCH=0
+FIRST_RULE=0
+PF_NEXT=0
+PF_N=${#PF_RULE[@]}
+pf_search() {
+  local _lo=$1 _hi=$((PF_N - 1)) _mid
+  [ "$_lo" -le "$_hi" ] || return 1
+  pf_count "$_lo" "$((_hi - _lo + 1))"
+  case "$PF_COUNT" in
+    0) return 1 ;;
+    ''|*[!0-9]*) PF_SEARCH=0; return 0 ;;
+  esac
+  while [ "$_lo" -lt "$_hi" ]; do
+    _mid=$(((_lo + _hi) / 2))
+    pf_count "$_lo" "$((_mid - _lo + 1))"
+    case "$PF_COUNT" in
+      0) _lo=$((_mid + 1)) ;;
+      ''|*[!0-9]*) PF_SEARCH=0; return 0 ;;
+      *) _hi=$_mid ;;
+    esac
+  done
+  case "${PF_RULE[$_lo]}" in ''|*[!0-9]*) PF_SEARCH=0; return 0 ;; esac
+  FIRST_RULE=${PF_RULE[$_lo]}
+  PF_NEXT=$((_lo + 1))
+  while [ "$PF_NEXT" -lt "$PF_N" ] && [ "${PF_RULE[$PF_NEXT]}" = "$FIRST_RULE" ]; do
+    PF_NEXT=$((PF_NEXT + 1))
+  done
+  return 0
+}
+if [ "$PF_ALWAYS" -eq 0 ]; then
+  [ "$PF_N" -gt 0 ] || exit 0
+  PF_TEXT=$MATCH_TEXT
+  [ -n "$ARGV_TEXT" ] && PF_TEXT+=$NL$ARGV_TEXT
+  PF_SEARCH=1
+  # The first count pf_search takes is the prefilter itself: every pattern,
+  # one grep.
+  pf_search 0 || exit 0
+fi
+
+# The rest of the cache: the rules, and their decoded patterns by rule number.
+# A decoded pattern is used only when its base64 equals the rule's own, so a
+# stale or shifted entry can never put one rule's pattern on another.
+TSV_LINES=()
+DEC_B64=()
+DEC_PAT=()
+CACHE_PART=1
+for ((CACHE_I++; CACHE_I < ${#CACHE_LINES[@]}; CACHE_I++)); do
+  CACHE_LINE=${CACHE_LINES[CACHE_I]}
+  case "$CACHE_LINE" in
+    '==') CACHE_PART=2; continue ;;
+    '=end') break ;;
+  esac
+  if [ "$CACHE_PART" -eq 1 ]; then
+    TSV_LINES+=("$CACHE_LINE")
+    continue
+  fi
+  DEC_I=${CACHE_LINE%%$TAB*}
+  case "$DEC_I" in ''|*[!0-9]*) continue ;; esac
+  CACHE_LINE=${CACHE_LINE#*$TAB}
+  DEC_B64[DEC_I]=${CACHE_LINE%%$TAB*}
+  DEC_PAT[DEC_I]=${CACHE_LINE#*$TAB}
+done
+[ "${#TSV_LINES[@]}" -gt 0 ] || exit 0
+
 # Evaluate in declaration order; first match wins.
-while IFS='|' read -r R_ID R_TOOL R_CLASS R_PAT_B64 R_REASON_B64 R_PROMPT_B64 R_MATCH R_PROBE_B64 R_ALLOW_WHEN R_DENYREASON_B64; do
+R_IDX=-1
+for R_LINE in "${TSV_LINES[@]}"; do
+  R_IDX=$((R_IDX + 1))
+  # Past the candidate without a verdict: its pattern matched text of another
+  # kind (a raw pattern on an argv line, say). Search on from the next rule's
+  # patterns; when none of those matches either, no later rule can fire.
+  if [ "$PF_SEARCH" -eq 1 ] && [ "$R_IDX" -gt "$FIRST_RULE" ]; then
+    pf_search "$PF_NEXT" || exit 0
+  fi
+  [ "$R_IDX" -ge "$FIRST_RULE" ] || continue
+  IFS='|' read -r R_ID R_TOOL R_CLASS R_PAT_B64 R_REASON_B64 R_PROMPT_B64 R_MATCH R_PROBE_B64 R_ALLOW_WHEN R_DENYREASON_B64 <<< "$R_LINE"
   [ -n "$R_TOOL" ] || continue
   if [ "$R_TOOL" != "*" ] && [ "$R_TOOL" != "$RAW_TOOL" ] && [ "$R_TOOL" != "$CLASS_TOOL" ]; then
     continue
@@ -663,11 +1084,17 @@ while IFS='|' read -r R_ID R_TOOL R_CLASS R_PAT_B64 R_REASON_B64 R_PROMPT_B64 R_
   # (or perl is missing), fall back to a raw word-boundary match derived from
   # the argv0 pattern — never weaker than the pre-argv0 guard on exotic shapes.
   # Any other match scope keeps raw-JSON matching.
-  R_PATTERN=$(b64d "$R_PAT_B64")
+  if [ -z "$R_PAT_B64" ]; then
+    R_PATTERN=''
+  elif [ "${DEC_B64[$R_IDX]:-}" = "$R_PAT_B64" ]; then
+    R_PATTERN=${DEC_PAT[$R_IDX]}
+  else
+    R_PATTERN=$(b64d "$R_PAT_B64")
+  fi
   if [ "$R_MATCH" = "argv0" ]; then
     HIT=0
     if [ -n "$R_PATTERN" ] && [ -n "$ARGV_TEXT" ]; then
-      printf '%s' "$ARGV_TEXT" | grep -qE -- "$R_PATTERN" 2>/dev/null && HIT=1
+      grep -cE -- "$R_PATTERN" >/dev/null 2>&1 <<< "$ARGV_TEXT" && HIT=1
     fi
     if [ "$HIT" -eq 0 ] && [ "$ARGV_UNCERTAIN" -eq 1 ] && [ -n "$R_PATTERN" ]; then
       # ^argv0: (a|b|c)$  ->  (^|[^a-zA-Z_.])(a|b|c)([^a-zA-Z0-9_-]|$)
@@ -684,7 +1111,9 @@ while IFS='|' read -r R_ID R_TOOL R_CLASS R_PAT_B64 R_REASON_B64 R_PROMPT_B64 R_
         | sed -n 's/^\^\{0,1\}argv0: \(.*\)$/\1/p' \
         | sed 's/\$$//; s/^(\(.*\))$/\1/')
       if [ -n "$RAW_ALT" ]; then
-        printf '%s' "$MATCH_TEXT" | grep -qE -- "(^|[^a-zA-Z_.])(${RAW_ALT})([^a-zA-Z0-9_-]|\$)" 2>/dev/null && HIT=1
+        # FALLBACK_TEXT is the match text, except for a shell-shaped tool,
+        # where it is the command alone (see SHELL-SHAPED TOOLS).
+        [ -n "$FALLBACK_TEXT" ] && grep -cE -- "(^|[^a-zA-Z_.])(${RAW_ALT})([^a-zA-Z0-9_-]|\$)" >/dev/null 2>&1 <<< "$FALLBACK_TEXT" && HIT=1
       else
         # An argv0 pattern that cannot be projected back onto raw text would
         # match nothing on an uncertain command, which is the fail-open defect
@@ -698,7 +1127,12 @@ while IFS='|' read -r R_ID R_TOOL R_CLASS R_PAT_B64 R_REASON_B64 R_PROMPT_B64 R_
     R_TEXT="$MATCH_TEXT"
     if [ -n "$R_PATTERN" ]; then
       # A malformed pattern makes grep exit 2; `|| continue` keeps that fail-open.
-      printf '%s' "$R_TEXT" | grep -qE -- "$R_PATTERN" 2>/dev/null || continue
+      # The text arrives as a here-string and grep counts (-c) rather than
+      # stopping at the first match (-q). Through `printf | grep -q`, grep left
+      # while printf was still writing a large payload, printf died of SIGPIPE,
+      # and under pipefail the pipeline read as "no match": a 400 KB skyline
+      # run payload passed every rule that way.
+      grep -cE -- "$R_PATTERN" >/dev/null 2>&1 <<< "$R_TEXT" || continue
     fi
   fi
   case "$R_CLASS" in
@@ -876,8 +1310,6 @@ while IFS='|' read -r R_ID R_TOOL R_CLASS R_PAT_B64 R_REASON_B64 R_PROMPT_B64 R_
       exit 0
       ;;
   esac
-done <<EOF
-$RULES_TSV
-EOF
+done
 
 exit 0
