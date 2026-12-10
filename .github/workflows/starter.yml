@@ -49,3 +49,9 @@ jobs:
           set +e; STARTER_JUDGE=1 bash $H/judge-hook.sh < $H/probe-payload.json >/dev/null 2>&1; rc=$?; set -e
           echo on=$rc; test $rc -eq 2
           echo '{}' | STARTER_WRITING_GUARD= bash $H/writing-guard.sh
+      # Process starts are slow under Git Bash and jq.exe writes CRLF, so the
+      # hook has Windows-only failure modes the unix job cannot see.
+      - name: judge-hook suite under Git Bash
+        shell: bash
+        timeout-minutes: 30
+        run: bash plugins/starter/tests/judge-hook.test.sh
