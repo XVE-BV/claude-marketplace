@@ -38,7 +38,7 @@ Item `style`: sets `outputStyle` to `starter:ultra-concise`, output style this p
 
 Item `advisor`: installs rule file `starter-advisor.md`; advisor checkpoints, decisive thinking, compaction survival.
 
-Item `chat`: installs rule file `starter-chat.md`; TL;DR user-facing messages, questions only at bottom.
+Item `chat`: installs rule file `starter-chat.md`; TL;DR user-facing messages, questions only at bottom, one line for hook- or nudge-started turns.
 
 Item `coding`: installs rule file `starter-coding.md`; think before coding, simplicity, surgical changes, goal-driven work, review mindset.
 
@@ -70,7 +70,7 @@ After `judge` or `writingguard` written: tell user it takes effect from the next
 
 After `refused bypass`: relay the reason; nothing about permissions changed.
 
-After rule item written: tell user each rule file costs input tokens every session (about 350 advisor, 170 chat, 320 coding, 270 writing), loads from next session, and deleting `rules/starter-NAME.md` removes it.
+After rule item written: tell user each rule file costs input tokens every session (about 350 advisor, 200 chat, 320 coding, 270 writing), loads from next session, and deleting `rules/starter-NAME.md` removes it.
 
 After `idlecompact` written or held: tell user first message after prompt cache expires (about one hour idle) now resends whole conversation uncached, and `/compact` and auto-compact still work.
 
