@@ -1,12 +1,12 @@
 #!/bin/sh
 # Opt-in user-scope Claude Code preferences.
-# Args: workflows memory recap suggestions idlecompact style survey codemode adaptive skills builtins judge writingguard bypass advisor chat coding writing
+# Args: workflows memory recap suggestions idlecompact style survey codemode adaptive skills builtins judge writingguard lengthguard bypass advisor chat coding writing
 set -eu
 
 dir=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
 file=$dir/settings.json
 src=$(cd "$(dirname "$0")" && pwd)/../assets/rules
-names="workflows memory recap suggestions idlecompact style survey codemode adaptive skills builtins judge writingguard bypass advisor chat coding writing"
+names="workflows memory recap suggestions idlecompact style survey codemode adaptive skills builtins judge writingguard lengthguard bypass advisor chat coding writing"
 
 # settings item: name -> "key value"
 spec_of() {
@@ -22,6 +22,7 @@ spec_of() {
     adaptive) echo 'env.CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING "1"' ;;
     judge) echo 'env.STARTER_JUDGE "1"' ;;
     writingguard) echo 'env.STARTER_WRITING_GUARD "1"' ;;
+    lengthguard) echo 'env.STARTER_LENGTH_GUARD "1"' ;;
     *) return 1 ;;
   esac
 }

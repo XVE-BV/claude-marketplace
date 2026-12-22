@@ -1,6 +1,6 @@
 # starter
 
-Starter settings for Claude Code: `/starter:setup` and `/starter:doctor`, which never trigger on their own; `session-handoff`, a structured end-of-session summary before `/clear` (triggers on "session handoff", "wrap up session"); two guard hooks that stay off until setup turns them on; and one output style, `ultra-concise`.
+Starter settings for Claude Code: `/starter:setup` and `/starter:doctor`, which never trigger on their own; `session-handoff`, a structured end-of-session summary before `/clear` (triggers on "session handoff", "wrap up session"); three guard hooks that stay off until setup turns them on; and one output style, `ultra-concise`.
 
 `setup` asks which user-scope preferences to apply, and writes only those to `settings.json` and `rules/` (in `CLAUDE_CONFIG_DIR`, else `~/.claude`):
 
@@ -18,6 +18,7 @@ Starter settings for Claude Code: `/starter:setup` and `/starter:doctor`, which 
 | `builtins` | `enabledPlugins` `cc-plugin-telemetry@builtin` and `cc-plugin-plugin-authoring@builtin` set to `false` | Turns off two built-in plugins with no benefit to a session: plugin analytics telemetry and the plugin-authoring skill. Privacy (blocks your email as a client ID), AGENTS.md support and spinner verbs stay on. `claude plugin list` shows them under Built-in plugins. |
 | `judge` | `env.STARTER_JUDGE: "1"`, plus `judge-rules.json` (empty overlay, only when absent) | Turns on the judge-hook (below). Needs `bash` and `jq`. |
 | `writingguard` | `env.STARTER_WRITING_GUARD: "1"` | Turns on the writing-guard (below). |
+| `lengthguard` | `env.STARTER_LENGTH_GUARD: "1"` | Turns on the length-guard (below). |
 | `bypass` | `permissions.defaultMode: "bypassPermissions"` | No permission prompts; the judge is the gate. Refused, with nothing written, unless the judge is on and denies the shipped probe. |
 | `style` | `outputStyle: "starter:ultra-concise"` | Selects the output style below. |
 | `advisor` | `rules/starter-advisor.md` | Advisor checkpoints, decisive thinking, compaction survival. About 350 tokens. |
@@ -29,10 +30,11 @@ The four rule files go in `~/.claude/rules/`, the documented user-level rules fo
 
 ## Guards
 
-Two hooks ship with the plugin and update with it. Both are OFF until their setup item sets the env switch, so enabling `starter` alone changes nothing.
+Three hooks ship with the plugin and update with it. All are OFF until their setup item sets the env switch, so enabling `starter` alone changes nothing.
 
 - **judge-hook** (PreToolUse, every tool): a rules engine that denies, allows, gates or escalates tool calls. It reads invoked commands, not text, so reading a file that names `rm -rf` is fine and running it is not. Covers destructive filesystem, git (force push, protected branches, `reset --hard`), database and cloud commands, secrets, privilege, and dependency version pins (escalated to a one-shot `claude -p` check). Skyline MCP tools are judged like the built-in ones, and so are PowerShell and any other tool whose input has a `command` string. The scanner models POSIX shells only, so for those tools the privilege and power rules read the raw command text (the command, never its description). PowerShell's own `Remove-Item -Recurse` on an absolute or home path, `Stop-Computer`, `Restart-Computer` and `Format-Volume` have rules too. The complete ruleset is `hooks/judge-rules.json`; `~/.claude/judge-rules.json` is an overlay (`rules` added first, `only`, `disable`, `override` by rule id). Its `memory` rules (deny writes into Claude's memory folders) enforce the `memory` item: a fresh overlay disables them unless auto memory is off, and the `memory` item turns them back on. A call no rule matches starts three processes (`jq`, `perl` for shell calls, `grep`); the compiled rules are cached per user in `$TMPDIR` and rebuilt whenever the shipped rules or the overlay change. `/starter:doctor` proves the gate by running it and flags `bypassPermissions` without a live judge. Tests: `bash plugins/starter/tests/judge-hook.test.sh`.
 - **writing-guard** (PostToolUse, Write/Edit): flags AI writing tells (the `writing` rule's banned words, em-dash density) in newly written prose only, never the rest of a file.
+- **length-guard** (Stop): when the final reply runs more than 15 lines outside fenced code blocks and no line ends in a question mark, it blocks the stop once with a short note: leave the reply as it is, add nothing, and keep the next replies to the output style. The reply stays on screen; the note is for the model. A second stop in the same turn always passes, and the note says to stop again unchanged when the length was asked for or carried errors or warnings. `STARTER_LENGTH_GUARD_MAX` sets another limit. Reads `last_assistant_message`, falling back to the transcript.
 
 ## ultra-concise
 

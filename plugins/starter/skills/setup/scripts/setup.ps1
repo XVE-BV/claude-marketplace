@@ -1,9 +1,9 @@
 # Opt-in user-scope Claude Code preferences.
-# Args: workflows memory recap suggestions idlecompact style survey codemode adaptive skills builtins judge writingguard bypass advisor chat coding writing
+# Args: workflows memory recap suggestions idlecompact style survey codemode adaptive skills builtins judge writingguard lengthguard bypass advisor chat coding writing
 param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Names)
 $ErrorActionPreference = 'Stop'
 
-$list = 'workflows memory recap suggestions idlecompact style survey codemode adaptive skills builtins judge writingguard bypass advisor chat coding writing'
+$list = 'workflows memory recap suggestions idlecompact style survey codemode adaptive skills builtins judge writingguard lengthguard bypass advisor chat coding writing'
 $spec = @{
     workflows   = @('disableWorkflows', $true)
     memory      = @('autoMemoryEnabled', $false)
@@ -16,6 +16,7 @@ $spec = @{
     adaptive    = @('env.CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING', '1')
     judge       = @('env.STARTER_JUDGE', '1')
     writingguard = @('env.STARTER_WRITING_GUARD', '1')
+    lengthguard = @('env.STARTER_LENGTH_GUARD', '1')
 }
 $rules = @('advisor', 'chat', 'coding', 'writing')
 if (-not $Names) { Write-Output "usage: setup.ps1 $list"; exit 2 }

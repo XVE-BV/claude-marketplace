@@ -1,5 +1,5 @@
 {
-  "description": "starter guards, both OFF until /starter:setup turns them on (items judge, writingguard set env.STARTER_JUDGE / env.STARTER_WRITING_GUARD to \"1\"). PreToolUse: judge-hook, the deny/allow/gated/escalate rules engine; its complete ruleset ships in judge-rules.json, ~/.claude/judge-rules.json is an overlay. PostToolUse: writing-guard flags AI writing tells in newly written prose.",
+  "description": "starter guards, all OFF until /starter:setup turns them on (items judge, writingguard, lengthguard set env.STARTER_JUDGE / env.STARTER_WRITING_GUARD / env.STARTER_LENGTH_GUARD to \"1\"). PreToolUse: judge-hook, the deny/allow/gated/escalate rules engine; its complete ruleset ships in judge-rules.json, ~/.claude/judge-rules.json is an overlay. PostToolUse: writing-guard flags AI writing tells in newly written prose. Stop: length-guard flags a long final reply that asks the user nothing.",
   "hooks": {
     "PreToolUse": [
       {
@@ -20,6 +20,17 @@
             "type": "command",
             "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/writing-guard.sh\"",
             "statusMessage": "writing-guard"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/length-guard.sh\"",
+            "statusMessage": "length-guard"
           }
         ]
       }
