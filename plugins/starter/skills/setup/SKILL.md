@@ -32,7 +32,7 @@ Item `judge`: sets `env.STARTER_JUDGE` to `"1"` and writes an empty overlay `jud
 
 Item `writingguard`: sets `env.STARTER_WRITING_GUARD` to `"1"`; PostToolUse hook flags AI writing tells in newly written prose files.
 
-Item `lengthguard`: sets `env.STARTER_LENGTH_GUARD` to `"1"`; Stop hook flags a final reply over 15 lines outside code blocks that asks the user nothing, once per turn (`env.STARTER_LENGTH_GUARD_MAX` changes the limit).
+Item `lengthguard`: sets `env.STARTER_LENGTH_GUARD` to `"1"`; Stop hook flags a final reply over 15 lines, not counting code blocks, questions or a Questions block, by blocking the stop once (`env.STARTER_LENGTH_GUARD_MAX` changes the limit).
 
 Item `bypass`: sets `permissions.defaultMode` to `"bypassPermissions"`, only when judge is on (selected now or earlier) and the judge denies the shipped probe; otherwise refused and nothing written.
 

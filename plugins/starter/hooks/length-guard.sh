@@ -1,11 +1,16 @@
 #!/bin/bash
 # length-guard.sh: Stop hook. Flags a final reply that runs more than
-# STARTER_LENGTH_GUARD_MAX lines (default 15) outside fenced code blocks and
-# asks the user nothing. It blocks the stop once with a short note, so the
-# reply stays as written and the next ones come back to the output style; a
-# second stop in the same turn (stop_hook_active) always passes. Blank lines
-# and code blocks do not count, since error output and failing tests keep
-# their full length under the style. Fails open on infrastructure errors.
+# STARTER_LENGTH_GUARD_MAX lines (default 15) outside fenced code blocks. It
+# blocks the stop once with a short note, so the reply stays as written and
+# the next ones come back to the output style. Blank lines, code blocks,
+# questions (a line ending in "?") and everything under a Questions heading
+# do not count: error output keeps its full length under the style, and
+# questions to the user are what a reply should end with.
+#
+# A stop that another Stop hook forced (stop_hook_active) is still measured,
+# because the recap written after a hook's block is the reply most worth
+# catching. Only the stop that follows this hook's own block passes, tracked
+# by a per-session marker. Fails open on infrastructure errors.
 
 set -uo pipefail
 
@@ -18,7 +23,10 @@ INPUT=$(cat)
 
 # jq.exe under Git Bash writes CRLF; strip it before comparing.
 ACTIVE=$(printf '%s' "$INPUT" | jq -r '.stop_hook_active // false' 2>/dev/null | tr -d '\r')
-[ "$ACTIVE" = true ] && exit 0
+SID=$(printf '%s' "$INPUT" | jq -r '.session_id // "none"' 2>/dev/null | tr -d '\r\n' | tr -c 'A-Za-z0-9_-' '_')
+MARK="${TMPDIR:-/tmp}/starter-length-guard-$SID"
+if [ "$ACTIVE" = true ] && [ -f "$MARK" ]; then rm -f "$MARK"; exit 0; fi
+rm -f "$MARK"
 
 LAST=$(printf '%s' "$INPUT" | jq -r '.last_assistant_message // empty' 2>/dev/null)
 if [ -z "$LAST" ]; then
@@ -36,22 +44,19 @@ LAST=$(printf '%s\n' "$LAST" | tr -d '\r')
 MAX=${STARTER_LENGTH_GUARD_MAX:-15}
 case $MAX in '' | *[!0-9]*) MAX=15 ;; esac
 
-# Prose lines: outside fences, not blank. A prose line ending in "?" (bold
-# and trailing spaces ignored) is a question to the user, and a reply that
-# asks one may carry the context it needs.
-read -r LINES ASKS <<EOF
-$(printf '%s\n' "$LAST" | awk '
+# Counted lines: outside fences, not blank, not a question (bold and trailing
+# spaces ignored), and above any Questions heading.
+COUNT=$(printf '%s\n' "$LAST" | awk '
   /^[[:space:]]*```/ { in_code = !in_code; next }
-  in_code { next }
+  in_code || asks { next }
+  /^[[:space:]]*(#+[[:space:]]*|\*\*)Questions([^A-Za-z]|$)/ { asks = 1; next }
   { line = $0; gsub(/[*[:space:]]+$/, "", line) }
-  line == "" { next }
+  line == "" || line ~ /\?$/ { next }
   { n++ }
-  line ~ /\?$/ { q++ }
-  END { print n + 0, q + 0 }
+  END { print n + 0 }
 ')
-EOF
-[ "${ASKS:-0}" -gt 0 ] && exit 0
-[ "${LINES:-0}" -gt "$MAX" ] || exit 0
+[ "${COUNT:-0}" -gt "$MAX" ] || exit 0
 
-REASON="Your last reply ran ${LINES} lines outside code blocks (limit ${MAX}) and asked nothing. Leave it as it is: do not rewrite, repeat or summarize it, and add nothing now. Keep the next replies to the output style: result first, one line per fact. If the user asked for this length, or it carried error output or a warning, stop again unchanged."
+: > "$MARK" 2>/dev/null
+REASON="Your last reply ran ${COUNT} lines outside code blocks and questions (limit ${MAX}). Leave it as it is: do not rewrite, repeat or summarize it, and add nothing now. Keep the next replies to the output style: result first, one line per fact. If the user asked for this length, or it carried error output or a warning, stop again unchanged."
 jq -n --arg reason "$REASON" '{decision: "block", reason: $reason}'
