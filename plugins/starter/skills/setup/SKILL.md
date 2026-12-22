@@ -1,12 +1,12 @@
 ---
 name: setup
-description: Opt-in user-scope Claude Code setup that turns off auto memory, adaptive thinking, workflows, session recap, prompt suggestions, idle compaction and feedback survey, turns on Code Mode, picks the ultra-concise output style, turns on the judge-hook safety gate and writing-guard, optionally bypassPermissions behind the judge, and installs guideline rules. Use when setting up Claude Code on a new machine or when asked to run starter setup. Permissions only through the bypass item.
+description: Opt-in user-scope Claude Code setup that turns off auto memory, adaptive thinking, workflows, session recap, prompt suggestions, idle compaction and feedback survey, turns on Code Mode, picks the ultra-concise output style, turns on the judge-hook safety gate, writing-guard and length-guard, optionally bypassPermissions behind the judge, and installs guideline rules. Use when setting up Claude Code on a new machine or when asked to run starter setup. Permissions only through the bypass item.
 disable-model-invocation: true
 ---
 
 Never write key or rule file for unselected item; unselected items stay untouched, never set to opposite value. Every other settings key stays untouched.
 
-Items, each opt-in, nothing preselected, names exactly as listed. Second question is multi-select over `idlecompact`, `style`, `survey` and `codemode`. Third question is multi-select over `judge`, `writingguard`, `bypass` and `adaptive`. Fifth question is multi-select over `skills` and `builtins`; questions 4 and 5 go in a second AskUserQuestion call, since one call holds four questions. Fourth question is multi-select over four guideline items.
+Items, each opt-in, nothing preselected, names exactly as listed. Second question is multi-select over `idlecompact`, `style`, `survey` and `codemode`. Third question is multi-select over `judge`, `writingguard`, `bypass` and `adaptive`. Fifth question is multi-select over `skills`, `builtins` and `lengthguard`; questions 4 and 5 go in a second AskUserQuestion call, since one call holds four questions. Fourth question is multi-select over four guideline items.
 
 Item `memory`: sets `autoMemoryEnabled` to false; Claude stops reading and writing auto memory, subagent memory included.
 
@@ -32,13 +32,15 @@ Item `judge`: sets `env.STARTER_JUDGE` to `"1"` and writes an empty overlay `jud
 
 Item `writingguard`: sets `env.STARTER_WRITING_GUARD` to `"1"`; PostToolUse hook flags AI writing tells in newly written prose files.
 
+Item `lengthguard`: sets `env.STARTER_LENGTH_GUARD` to `"1"`; Stop hook flags a final reply over 15 lines, not counting code blocks, questions or a Questions block, by blocking the stop once (`env.STARTER_LENGTH_GUARD_MAX` changes the limit).
+
 Item `bypass`: sets `permissions.defaultMode` to `"bypassPermissions"`, only when judge is on (selected now or earlier) and the judge denies the shipped probe; otherwise refused and nothing written.
 
 Item `style`: sets `outputStyle` to `starter:ultra-concise`, output style this plugin ships; fragments, result first, tables and diagrams over prose, no preamble or recap; errors, warnings, destructive confirmations keep full detail. Applies to main conversation, not to other subagents.
 
 Item `advisor`: installs rule file `starter-advisor.md`; advisor checkpoints, decisive thinking, compaction survival.
 
-Item `chat`: installs rule file `starter-chat.md`; TL;DR user-facing messages, questions only at bottom.
+Item `chat`: installs rule file `starter-chat.md`; TL;DR user-facing messages, questions only at bottom, one line for hook- or nudge-started turns.
 
 Item `coding`: installs rule file `starter-coding.md`; think before coding, simplicity, surgical changes, goal-driven work, review mindset.
 
@@ -48,7 +50,7 @@ Target is `settings.json` and `rules/` in `CLAUDE_CONFIG_DIR`, else `~/.claude`;
 
 ```mermaid
 flowchart TD
-  ask["AskUserQuestion, first call, three questions: multiSelect memory, workflows, recap, suggestions; multiSelect idlecompact, style, survey, codemode; multiSelect judge, writingguard, bypass, adaptive"] --> ask2["AskUserQuestion, second call: multiSelect advisor, chat, coding, writing; multiSelect skills, builtins"] --> any{"any item selected"}
+  ask["AskUserQuestion, first call, three questions: multiSelect memory, workflows, recap, suggestions; multiSelect idlecompact, style, survey, codemode; multiSelect judge, writingguard, bypass, adaptive"] --> ask2["AskUserQuestion, second call: multiSelect advisor, chat, coding, writing; multiSelect skills, builtins, lengthguard"] --> any{"any item selected"}
   any -->|no| stop["stop, run nothing"]
   any -->|yes| os{"$env:OS is Windows_NT, or uname -s starts with MINGW, MSYS or CYGWIN"}
   os -->|yes| win["Windows command with selected names"]
@@ -66,11 +68,11 @@ After script: report per selected item written or already held; list unselected 
 
 After `skipped rules`: tell user `core` or `core-claude` still owns the guidelines block; uninstall it, then rerun to move to rule files.
 
-After `judge` or `writingguard` written: tell user it takes effect from the next session (restart), and `bypass` is the only item that changes permissions.
+After `judge`, `writingguard` or `lengthguard` written: tell user it takes effect from the next session (restart), and `bypass` is the only item that changes permissions.
 
 After `refused bypass`: relay the reason; nothing about permissions changed.
 
-After rule item written: tell user each rule file costs input tokens every session (about 350 advisor, 170 chat, 320 coding, 270 writing), loads from next session, and deleting `rules/starter-NAME.md` removes it.
+After rule item written: tell user each rule file costs input tokens every session (about 350 advisor, 200 chat, 320 coding, 270 writing), loads from next session, and deleting `rules/starter-NAME.md` removes it.
 
 After `idlecompact` written or held: tell user first message after prompt cache expires (about one hour idle) now resends whole conversation uncached, and `/compact` and auto-compact still work.
 

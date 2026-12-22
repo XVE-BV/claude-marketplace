@@ -13,11 +13,12 @@ fresh
 check "bypass alone is refused" "refused bypass: judge is not on" "$(sh "$SETUP" bypass)"
 check "bypass alone writes no defaultMode" "unset" "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("permissions",{}).get("defaultMode","unset"))' "$CLAUDE_CONFIG_DIR/settings.json")"
 
-out=$(sh "$SETUP" judge bypass adaptive writingguard codemode)
+out=$(sh "$SETUP" judge bypass adaptive writingguard lengthguard codemode)
 check "judge writes the overlay" "written overlay" "$out"
 check "judge sets its env switch" 'written env.STARTER_JUDGE="1"' "$out"
 check "adaptive thinking off" 'written env.CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING="1"' "$out"
 check "writing guard on" 'written env.STARTER_WRITING_GUARD="1"' "$out"
+check "length guard on" 'written env.STARTER_LENGTH_GUARD="1"' "$out"
 check "bypass after a live probe" 'written permissions.defaultMode="bypassPermissions"' "$out"
 out=$(sh "$SETUP" judge bypass)
 check "rerun keeps the overlay" "already overlay" "$out"
@@ -58,6 +59,26 @@ WORDS=$(i=0; while [ $i -lt 40 ]; do printf 'we delve into it '; i=$((i + 1)); d
 WG='{"tool_name":"Write","tool_input":{"file_path":"/tmp/n.md","content":"'"$WORDS"'"}}'
 out=$(printf '%s' "$WG" | STARTER_WRITING_GUARD= bash "$HOOKS/writing-guard.sh" 2>&1); check "writing-guard off without its switch" "[0:]" "[$?:$out]"
 out=$(printf '%s' "$WG" | STARTER_WRITING_GUARD=1 bash "$HOOKS/writing-guard.sh" 2>&1); check "writing-guard flags tells when on" "delve" "$out"
+# length-guard: 20 prose lines, against the 15-line default.
+LG="$HOOKS/length-guard.sh"
+long=$(i=0; while [ $i -lt 20 ]; do printf 'fact %s\n' $i; i=$((i + 1)); done)
+stop() { jq -nc --arg m "$1" --argjson a "${2:-false}" --arg s "lg-test-$$" '{session_id: $s, last_assistant_message: $m, stop_hook_active: $a}'; }
+out=$(stop "$long" | STARTER_LENGTH_GUARD= bash "$LG" 2>&1); check "length-guard off without its switch" "[0:]" "[$?:$out]"
+out=$(stop "$long" | STARTER_LENGTH_GUARD=1 bash "$LG" 2>&1); check "length-guard blocks a long reply" '"decision": "block"' "$out"
+check "length-guard names the count" "ran 20 lines" "$out"
+out=$(stop "$long" true | STARTER_LENGTH_GUARD=1 bash "$LG" 2>&1); check "length-guard passes the stop after its own block" "[0:]" "[$?:$out]"
+out=$(stop "$long" true | STARTER_LENGTH_GUARD=1 bash "$LG" 2>&1); check "length-guard measures a stop another hook forced" '"decision": "block"' "$out"
+stop ok true | STARTER_LENGTH_GUARD=1 bash "$LG" >/dev/null 2>&1
+out=$(stop "$(printf '%s\nWhich one?' "$long")" | STARTER_LENGTH_GUARD=1 bash "$LG" 2>&1); check "length-guard still flags a long reply that asks" '"decision": "block"' "$out"
+stop ok true | STARTER_LENGTH_GUARD=1 bash "$LG" >/dev/null 2>&1
+asks=$(printf 'line\n%.0s' 1 2 3 4 5 6 7 8 9 10; printf '## Questions\n'; printf 'context for it\n%.0s' 1 2 3 4 5 6 7 8; printf 'Which one?')
+out=$(stop "$asks" | STARTER_LENGTH_GUARD=1 bash "$LG" 2>&1); check "length-guard skips the Questions block" "[0:]" "[$?:$out]"
+out=$(stop "$(printf 'ok\n```\n%s\n```' "$long")" | STARTER_LENGTH_GUARD=1 bash "$LG" 2>&1); check "length-guard ignores code blocks" "[0:]" "[$?:$out]"
+out=$(stop "$long" | STARTER_LENGTH_GUARD=1 STARTER_LENGTH_GUARD_MAX=25 bash "$LG" 2>&1); check "length-guard honours its limit" "[0:]" "[$?:$out]"
+TR=$(mktemp)
+jq -nc --arg t "$long" '{type: "assistant", message: {content: [{type: "text", text: $t}]}}' > "$TR"
+out=$(jq -nc --arg p "$TR" '{transcript_path: $p}' | STARTER_LENGTH_GUARD=1 bash "$LG" 2>&1); check "length-guard falls back to the transcript" "ran 20 lines" "$out"
+rm -f "$TR" "${TMPDIR:-/tmp}/starter-length-guard-none" "${TMPDIR:-/tmp}/starter-length-guard-lg-test-$$"
 
 fresh
 printf '{"skillOverrides": {"loop": "on"}}\n' > "$CLAUDE_CONFIG_DIR/settings.json"
