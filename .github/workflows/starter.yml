@@ -41,6 +41,44 @@ jobs:
           if ($out -notmatch 'written permissions.defaultMode="bypassPermissions"') { throw 'bypass not written' }
           $cfg = Get-Content -Raw (Join-Path $env:CLAUDE_CONFIG_DIR 'settings.json') | ConvertFrom-Json
           if ($cfg.env.STARTER_JUDGE -ne '1' -or $cfg.env.CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING -ne '1') { throw 'env keys missing' }
+      # Windows PowerShell 5.1, the shell the setup skill runs the script with.
+      - name: setup.ps1 rule files (keeps an edited one)
+        shell: powershell
+        run: |
+          $env:CLAUDE_CONFIG_DIR = Join-Path $env:RUNNER_TEMP 'rules-claude'
+          $s = 'plugins/starter/skills/setup/scripts/setup.ps1'
+          $src = 'plugins/starter/skills/setup/assets/rules'
+          $old = 'plugins/starter/tests/fixtures/starter-chat-old.md'
+          $rules = Join-Path $env:CLAUDE_CONFIG_DIR 'rules'
+          $advisor = Join-Path $rules 'starter-advisor.md'
+          $chat = Join-Path $rules 'starter-chat.md'
+          function Expect([string]$pattern) {
+            $out = & $s @args | Out-String
+            Write-Output $out
+            if ($out -notmatch $pattern) { throw "$args : wanted [$pattern], got: $out" }
+          }
+          function Bytes([string]$path) { [Convert]::ToBase64String([IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $path).ProviderPath)) }
+          function Text([string]$path) { [IO.File]::ReadAllText((Resolve-Path -LiteralPath $path).ProviderPath).Replace("`r", '') }
+          Expect 'usage: setup.ps1 replace' replace
+          if ($LASTEXITCODE -ne 2) { throw "replace alone: exit $LASTEXITCODE" }
+          if (Test-Path -LiteralPath $env:CLAUDE_CONFIG_DIR) { throw 'replace alone wrote something' }
+          Expect 'written rule' advisor
+          Expect 'already rule' advisor
+          Copy-Item -LiteralPath $old -Destination $chat
+          Expect 'written rule' chat
+          if ((Text $chat) -cne (Text "$src/starter-chat.md")) { throw 'older shipped file not replaced' }
+          Add-Content -LiteralPath $advisor -Value 'my own line'
+          $mine = Bytes $advisor
+          Expect '(?s)kept edited rule.*written rule' advisor coding
+          if ((Bytes $advisor) -cne $mine) { throw 'edited file changed' }
+          if (Get-ChildItem -LiteralPath $rules -Filter '*.tmp') { throw 'temp file left' }
+          Expect 'written rule' replace advisor
+          if ((Text $advisor) -cne (Text "$src/starter-advisor.md")) { throw 'replace did not overwrite' }
+          # A rule file that cannot be read is kept, and the next item still runs.
+          Add-Content -LiteralPath $advisor -Value 'my own line'
+          $lock = [IO.File]::Open((Resolve-Path -LiteralPath $advisor).ProviderPath, 'Open', 'Read', 'None')
+          try { Expect '(?s)kept edited rule.*already rule' advisor coding } finally { $lock.Close() }
+          exit 0
       - name: hooks under Git Bash (off without switch, judge denies when on)
         shell: bash
         run: |

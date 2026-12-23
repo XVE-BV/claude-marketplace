@@ -1,0 +1,7 @@
+# sha256 (CR removed) of every rule asset version the plugin has shipped; setup
+# replaces a rule file only when its hash is listed. Add the line when an asset changes.
+9a902f33f264cc241d9a9c0fe968fe4b2b3b02e7cf60fc75dc4278862bdad1c8  starter-advisor.md
+6ac37dcd9c12af0e0a9b7489519ed566bff89eeb385dcc7f647385a9cdeae45e  starter-chat.md
+16ff91d7f30929c8f2b71112c87fea473709ac21e52dbb2695730ceb30e962ee  starter-chat.md
+262ba4e041b8a081275570edd0d5da314f67ca7cf412ebbc8104d91e94f586e6  starter-coding.md
+0755e526c0fb9810b67a35f45e29539da3e2aa3bf8c940cbac04281d84f0ef16  starter-writing.md
