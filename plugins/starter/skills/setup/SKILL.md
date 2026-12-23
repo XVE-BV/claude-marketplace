@@ -46,7 +46,7 @@ Item `coding`: installs rule file `starter-coding.md`; think before coding, simp
 
 Item `writing`: installs rule file `starter-writing.md`; human prose with banned-word list, written artifacts only (commit messages, PR descriptions, READMEs, docs, code comments).
 
-Target is `settings.json` and `rules/` in `CLAUDE_CONFIG_DIR`, else `~/.claude`; `rules/` is user-level rules folder, loaded every session at launch. Selected settings item overwrites existing value of its key. Script creates no backup files and replaces `settings.json` atomically; writes nothing when every selected key already holds its value, creates file when missing, exits 1 naming file on invalid JSON object. Rule item copies its asset as LF and overwrites differing existing file. `CLAUDE.md` holding `core:guidelines` fence -> while `core` or `core-claude` is enabled, script skips every rule item; otherwise it cuts the fence out (no backup) and writes the rule files.
+Target is `settings.json` and `rules/` in `CLAUDE_CONFIG_DIR`, else `~/.claude`; `rules/` is user-level rules folder, loaded every session at launch. Selected settings item overwrites existing value of its key. Script creates no backup files and replaces `settings.json` atomically; writes nothing when every selected key already holds its value, creates file when missing, exits 1 naming file on invalid JSON object. Rule item copies its asset as LF when the file is missing or still holds a version the plugin shipped (hashes in `assets/rules/shipped.sha256`); a file the user edited is left alone and printed as `kept edited rule PATH`. Only the word `replace` before the rule names overwrites it. `CLAUDE.md` holding `core:guidelines` fence -> while `core` or `core-claude` is enabled, script skips every rule item; otherwise it cuts the fence out (no backup) and writes the rule files.
 
 ```mermaid
 flowchart TD
@@ -55,16 +55,24 @@ flowchart TD
   any -->|yes| os{"$env:OS is Windows_NT, or uname -s starts with MINGW, MSYS or CYGWIN"}
   os -->|yes| win["Windows command with selected names"]
   os -->|no| nix["macOS or Linux command with selected names"]
-  win & nix --> report["report one line per item"] --> done["stop"]
+  win & nix --> kept{"a kept edited rule line"}
+  kept -->|no| report["report one line per item"] --> done["stop"]
+  kept -->|yes| ask3["show the difference; AskUserQuestion per file, keep first"] --> agreed{"user agreed to replace"}
+  agreed -->|no| report
+  agreed -->|yes| rerun["same command with replace and the agreed names"] --> report
 ```
 
 Windows command: `powershell -NoProfile -ExecutionPolicy Bypass -File "${CLAUDE_SKILL_DIR}/scripts/setup.ps1"` followed by selected names, space-separated.
 
 macOS or Linux command: `sh "${CLAUDE_SKILL_DIR}/scripts/setup.sh"` followed by selected names, space-separated; settings items need `python3`.
 
-Script prints `created PATH`, `written overlay PATH`, `already overlay PATH`, `refused bypass: ...`, `removed core:guidelines block ...`, `written KEY=VALUE`, `already KEY=VALUE`, `written rule PATH`, `already rule PATH`, `skipped rules: ...`. Line starting `invalid JSON object`, `missing asset` or `needs python3` -> relay verbatim, stop.
+Script prints `created PATH`, `written overlay PATH`, `already overlay PATH`, `refused bypass: ...`, `removed core:guidelines block ...`, `written KEY=VALUE`, `already KEY=VALUE`, `written rule PATH`, `already rule PATH`, `kept edited rule PATH`, `skipped rules: ...`. Line starting `invalid JSON object`, `missing asset` or `needs python3` -> relay verbatim, stop.
 
 After script: report per selected item written or already held; list unselected items as untouched.
+
+After `kept edited rule PATH`: show the difference between that file and `${CLAUDE_SKILL_DIR}/assets/rules/starter-NAME.md`, then ask with AskUserQuestion, one question per kept file, keep as the first and recommended option, before anything is replaced. Rerun the same command with `replace NAME ...`, naming only the files the user agreed to replace; none agreed -> no rerun. `replace` is never offered as a setup item.
+
+After any rule item: tell user personal lines are safest in a file of their own in `rules/`, which setup never touches.
 
 After `skipped rules`: tell user `core` or `core-claude` still owns the guidelines block; uninstall it, then rerun to move to rule files.
 
