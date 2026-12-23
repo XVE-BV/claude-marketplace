@@ -1,5 +1,6 @@
 # Opt-in user-scope Claude Code preferences.
 # Args: workflows memory recap suggestions idlecompact style survey codemode adaptive skills builtins judge writingguard lengthguard bypass advisor chat coding writing
+# Extra word: replace (with rule items only) overwrites a rule file you edited.
 param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Names)
 $ErrorActionPreference = 'Stop'
 
@@ -21,10 +22,12 @@ $spec = @{
 $rules = @('advisor', 'chat', 'coding', 'writing')
 if (-not $Names) { Write-Output "usage: setup.ps1 $list"; exit 2 }
 foreach ($n in $Names) {
-    if (-not $spec.ContainsKey($n) -and $rules -notcontains $n -and $n -ne 'bypass' -and $n -ne 'skills' -and $n -ne 'builtins') { Write-Output "unknown name: $n ($list)"; exit 2 }
+    if (-not $spec.ContainsKey($n) -and $rules -notcontains $n -and $n -ne 'bypass' -and $n -ne 'skills' -and $n -ne 'builtins' -and $n -ne 'replace') { Write-Output "unknown name: $n ($list)"; exit 2 }
 }
 $hasSettings = [bool]($Names | Where-Object { $spec.ContainsKey($_) -or $_ -eq 'bypass' -or $_ -eq 'skills' -or $_ -eq 'builtins' })
 $hasRules = [bool]($Names | Where-Object { $rules -contains $_ })
+$replace = $Names -contains 'replace'
+if ($replace -and -not $hasRules) { Write-Output 'usage: setup.ps1 replace RULE... (advisor chat coding writing)'; exit 2 }
 
 $dir = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $HOME '.claude' }
 $file = Join-Path $dir 'settings.json'
@@ -48,19 +51,34 @@ if ($hasSettings) {
     }
 }
 
-# Install-Rule NAME: copy asset to $dir\rules as LF; overwrite when content differs.
+# Latin-1 maps every byte to one char and back, so dropping CR changes nothing else.
+$latin1 = [Text.Encoding]::GetEncoding(28591)
+function Read-NoCR([string]$path) { $latin1.GetString([IO.File]::ReadAllBytes($path)).Replace("`r", '') }
+
+# Test-Shipped PATH FILE: PATH, CR removed, is a version of rule FILE listed in
+# shipped.sha256. No sha256 or no list answers no, so the file is kept.
+function Test-Shipped([string]$path, [string]$file) {
+    try {
+        $sum = [Security.Cryptography.SHA256]::Create().ComputeHash($latin1.GetBytes((Read-NoCR $path)))
+        $hex = [BitConverter]::ToString($sum).Replace('-', '').ToLowerInvariant()
+        return (Read-NoCR (Join-Path $src 'shipped.sha256')).Split("`n") -ccontains "$hex  $file"
+    } catch { return $false }
+}
+
+# Install-Rule NAME: copy asset to $dir\rules as LF. A file that differs is
+# replaced only when it is a shipped version or the run says replace.
 function Install-Rule([string]$name) {
     $f = "starter-$name.md"
     $s = Join-Path $src $f
     $t = Join-Path $dir "rules\$f"
     if (-not (Test-Path -LiteralPath $s)) { Write-Output "missing asset: $s"; exit 1 }
     New-Item -ItemType Directory -Force -Path (Join-Path $dir 'rules') | Out-Null
-    $text = [IO.File]::ReadAllText($s) -replace "`r`n", "`n"
+    $text = Read-NoCR $s
     if (Test-Path -LiteralPath $t) {
-        $cur = [IO.File]::ReadAllText($t) -replace "`r`n", "`n"
-        if ($cur -ceq $text) { Write-Output "already rule $t"; return }
+        if ([string]::Equals((Read-NoCR $t), $text, [StringComparison]::Ordinal)) { Write-Output "already rule $t"; return }
+        if (-not $replace -and -not (Test-Shipped $t $f)) { Write-Output "kept edited rule $t"; return }
     }
-    [IO.File]::WriteAllText($t, $text, $utf8)
+    [IO.File]::WriteAllBytes($t, $latin1.GetBytes($text))
     Write-Output "written rule $t"
 }
 
@@ -110,7 +128,7 @@ function Enable-MemoryRules {
 
 $changed = $false
 foreach ($n in $Names) {
-    if ($n -eq 'bypass') { continue }
+    if ($n -eq 'bypass' -or $n -eq 'replace') { continue }
     if ($n -eq 'builtins') {
         # Built-in plugins that give a session nothing: telemetry, plugin-authoring.
         $ep = $cfg.PSObject.Properties['enabledPlugins']
