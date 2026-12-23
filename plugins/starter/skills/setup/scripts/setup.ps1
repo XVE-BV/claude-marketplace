@@ -75,7 +75,9 @@ function Install-Rule([string]$name) {
     New-Item -ItemType Directory -Force -Path (Join-Path $dir 'rules') | Out-Null
     $text = Read-NoCR $s
     if (Test-Path -LiteralPath $t) {
-        if ([string]::Equals((Read-NoCR $t), $text, [StringComparison]::Ordinal)) { Write-Output "already rule $t"; return }
+        # A rule file that cannot be read is not equal and not shipped, so it is kept.
+        try { $cur = Read-NoCR $t } catch { $cur = $null }
+        if ([string]::Equals($cur, $text, [StringComparison]::Ordinal)) { Write-Output "already rule $t"; return }
         if (-not $replace -and -not (Test-Shipped $t $f)) { Write-Output "kept edited rule $t"; return }
     }
     [IO.File]::WriteAllBytes($t, $latin1.GetBytes($text))
