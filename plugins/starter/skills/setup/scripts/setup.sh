@@ -1,6 +1,7 @@
 #!/bin/sh
 # Opt-in user-scope Claude Code preferences.
 # Args: workflows memory recap suggestions idlecompact style survey codemode adaptive skills builtins judge writingguard lengthguard bypass advisor chat coding writing
+# Extra word: replace (with rule items only) overwrites a rule file you edited.
 set -eu
 
 dir=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
@@ -52,7 +53,17 @@ d[sys.argv[2].split(".")[-1]]=json.loads(sys.argv[3]); open(sys.argv[1] + ".tmp"
   mv "$file.tmp" "$file"
 }
 
-# install_rule NAME: copy asset to $dir/rules as LF; overwrite when content differs.
+# shipped FILE NAME: FILE, CR removed, is a version of rule NAME listed in
+# shipped.sha256. No sha256 tool or no list answers no, so the file is kept.
+shipped() {
+  if command -v sha256sum >/dev/null 2>&1; then h=$(tr -d '\r' < "$1" | sha256sum)
+  elif command -v shasum >/dev/null 2>&1; then h=$(tr -d '\r' < "$1" | shasum -a 256)
+  else return 1
+  fi
+  tr -d '\r' 2>/dev/null < "$src/shipped.sha256" | grep -qxF "${h%% *}  $2"
+}
+# install_rule NAME: copy asset to $dir/rules as LF. A file that differs is
+# replaced only when it is a shipped version or the run says replace.
 install_rule() {
   f=$(rule_of "$1")
   s=$src/$f
@@ -66,6 +77,11 @@ install_rule() {
       echo "already rule $t"
       return 0
     fi
+    if [ $replace = 0 ] && ! shipped "$t" "$f"; then
+      rm "$t.tmp"
+      echo "kept edited rule $t"
+      return 0
+    fi
   fi
   mv "$t.tmp" "$t"
   echo "written rule $t"
@@ -74,12 +90,15 @@ install_rule() {
 [ $# -gt 0 ] || { echo "usage: setup.sh $names"; exit 2; }
 settings=0
 ruleitems=0
+replace=0
 for name in "$@"; do
   if spec_of "$name" >/dev/null 2>&1 || [ "$name" = bypass ] || [ "$name" = skills ] || [ "$name" = builtins ]; then settings=1
   elif rule_of "$name" >/dev/null 2>&1; then ruleitems=1
+  elif [ "$name" = replace ]; then replace=1
   else echo "unknown name: $name ($names)"; exit 2
   fi
 done
+[ $replace = 0 ] || [ $ruleitems = 1 ] || { echo "usage: setup.sh replace RULE... (advisor chat coding writing)"; exit 2; }
 
 if [ $settings = 1 ]; then
   python3 -c 'pass' >/dev/null 2>&1 || { echo "needs python3: xcode-select --install (macOS), apt install python3 (Linux)"; exit 1; }
@@ -165,6 +184,7 @@ set_bypass() {
 
 for name in "$@"; do
   [ "$name" = bypass ] && continue
+  [ "$name" = replace ] && continue
   if [ "$name" = skills ]; then set_skills; continue; fi
   if [ "$name" = builtins ]; then set_builtins; continue; fi
   if [ "$name" = judge ]; then

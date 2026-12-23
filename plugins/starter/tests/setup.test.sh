@@ -92,5 +92,71 @@ out=$(sh "$SETUP" builtins)
 check "builtins turns telemetry off" 'written enabledPlugins.cc-plugin-telemetry@builtin=false' "$out"
 check "builtins rerun is idempotent" 'already enabledPlugins.cc-plugin-plugin-authoring@builtin=false' "$(sh "$SETUP" builtins)"
 
+# Rule files: a shipped version is replaced, a file you edited is kept.
+# fixtures/starter-chat-old.md is the chat rule as first shipped.
+SRC="$(cd "$(dirname "$0")/../skills/setup/assets/rules" && pwd)"
+OLD="$(cd "$(dirname "$0")/fixtures" && pwd)/starter-chat-old.md"
+same() { cmp -s "$1" "$2" && echo same || echo differs; }
+crlf() { awk '{printf "%s\r\n", $0}' "$1"; }
+sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi; }
+for a in "$SRC"/starter-*.md; do
+  line="$(tr -d '\r' < "$a" | sha | cut -d' ' -f1)  ${a##*/}"
+  check "hash list holds the current ${a##*/}" "[0]" "[$(tr -d '\r' < "$SRC/shipped.sha256" | grep -qxF "$line"; echo $?)]"
+done
+
+fresh
+R=$CLAUDE_CONFIG_DIR/rules
+check "missing rule file is written" "written rule $R/starter-advisor.md" "$(sh "$SETUP" advisor)"
+check "current rule file is left" "already rule $R/starter-advisor.md" "$(sh "$SETUP" advisor)"
+cp "$OLD" "$R/starter-chat.md"
+check "older shipped file is replaced" "written rule $R/starter-chat.md" "$(sh "$SETUP" chat)"
+check "it now matches the asset" "same" "$(same "$R/starter-chat.md" "$SRC/starter-chat.md")"
+crlf "$OLD" > "$R/starter-chat.md"
+check "older shipped file with CRLF is replaced" "written rule" "$(sh "$SETUP" chat)"
+crlf "$SRC/starter-chat.md" > "$R/starter-chat.md"
+check "current file with CRLF is left" "already rule" "$(sh "$SETUP" chat)"
+
+echo "my own line" >> "$R/starter-advisor.md"
+cp "$R/starter-advisor.md" "$CLAUDE_CONFIG_DIR/mine"
+out=$(sh "$SETUP" advisor coding; echo "rc=$?")
+check "edited file is reported as kept" "kept edited rule $R/starter-advisor.md" "$out"
+check "a missing item in the same run is written" "written rule $R/starter-coding.md" "$out"
+check "a kept file is not an error" "rc=0" "$out"
+check "edited file is byte for byte untouched" "same" "$(same "$R/starter-advisor.md" "$CLAUDE_CONFIG_DIR/mine")"
+check "no temp file left" "[]" "[$(ls "$R" | grep '\.tmp$')]"
+check "a kept file is kept again" "kept edited rule" "$(sh "$SETUP" advisor)"
+crlf "$CLAUDE_CONFIG_DIR/mine" > "$R/starter-advisor.md"
+cp "$R/starter-advisor.md" "$CLAUDE_CONFIG_DIR/mine"
+check "edited CRLF file is kept" "kept edited rule" "$(sh "$SETUP" advisor)"
+check "edited CRLF file is untouched" "same" "$(same "$R/starter-advisor.md" "$CLAUDE_CONFIG_DIR/mine")"
+cp "$SRC/starter-advisor.md" "$R/starter-writing.md"
+check "another rule's hash does not count" "kept edited rule" "$(sh "$SETUP" writing)"
+check "replace overwrites an edited file" "written rule $R/starter-advisor.md" "$(sh "$SETUP" replace advisor)"
+check "replaced file matches the asset" "same" "$(same "$R/starter-advisor.md" "$SRC/starter-advisor.md")"
+check "replace leaves a current file" "already rule" "$(sh "$SETUP" replace advisor)"
+
+fresh
+for args in "replace" "replace judge" "replace advisor nonsense"; do
+  # shellcheck disable=SC2086
+  out=$(sh "$SETUP" $args; echo "rc=$?")
+  check "'$args' exits 2" "rc=2" "$out"
+done
+check "a refused replace writes nothing" "[]" "[$(ls "$CLAUDE_CONFIG_DIR")]"
+
+# Without a sha256 tool or a hash list, a file that differs is kept.
+fresh
+R=$CLAUDE_CONFIG_DIR/rules
+mkdir -p "$R"
+cp "$OLD" "$R/starter-chat.md"
+BIN=$(mktemp -d)
+for t in tr cmp rm mv mkdir dirname grep awk; do ln -s "$(command -v $t)" "$BIN/$t"; done
+check "no sha tool keeps a differing file" "kept edited rule" "$(PATH=$BIN "$(command -v sh)" "$SETUP" chat 2>&1)"
+check "no sha tool: the file is untouched" "same" "$(same "$R/starter-chat.md" "$OLD")"
+COPY=$(mktemp -d)
+cp -R "$(dirname "$0")/../skills" "$(dirname "$0")/../hooks" "$COPY/"
+rm -f "$COPY/skills/setup/assets/rules/shipped.sha256"
+check "no hash list keeps a differing file" "kept edited rule" "$(sh "$COPY/skills/setup/scripts/setup.sh" chat 2>&1)"
+check "no hash list: the file is untouched" "same" "$(same "$R/starter-chat.md" "$OLD")"
+
 echo "setup: $pass passed, $fail failed"
 [ "$fail" = 0 ]
